@@ -1,0 +1,104 @@
+[package]
+name = "zalom3ui-windows"
+version = "0.1.1"
+edition = "2021"
+description = "Zalỏ — Native Rust (GPUI) GTK4 / Libadwaita desktop client powered by the zalom3ui Rust core"
+
+# Title of the GitHub release published for this version (see README, "Publishing desktop updates").
+[package.metadata.release]
+title = "Zalỏ Developer Preview v0.1.1: Threadweaver"
+
+[lib]
+name = "zalom3ui_windows_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zalom3ui-windows"
+path = "src/main.rs"
+
+[dependencies]
+# Upstream Zalỏ Rust core (in-process EmbeddedCore, no axum/tower inside zalo-server)
+zalo-server = { git = "https://github.com/ReptalicaReborn/zalom3ui.git", rev = "4d0ea487df5b199f79d656e2aa1b87a45b1e03fa", default-features = false }
+zalo-proto = { git = "https://github.com/ReptalicaReborn/zalom3ui.git", rev = "4d0ea487df5b199f79d656e2aa1b87a45b1e03fa" }
+
+# Native Rust GUI (Zero WebView2): GPUI, Zed's GPU UI framework (Direct3D 11 + DirectWrite on
+# Windows, Vulkan via wgpu on Linux), with gpui-component for text inputs and its motion toolkit.
+gpui-kit = "0.12"
+# The window's native handle (GPUI exposes it), to parent system prompts such as Windows Hello.
+raw-window-handle = "0.6"
+
+# Async runtime, HTTP/WS (Remote Server + Built-in Android Relay Server)
+tokio = { version = "1", features = ["rt-multi-thread", "rt", "net", "time", "sync", "io-util", "macros", "signal", "fs"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream"] }
+
+# Native 1:1 Voice & Video calls + inline voice note playback (WASAPI/ALSA + Pure-Rust Opus + OpenH264 + Symphonia)
+cpal = "0.15"
+mousiki = "0.2.1"
+openh264 = "0.9"
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3", "pcm", "wav", "ogg", "vorbis"] }
+
+# Native desktop OS integration (System tray, file dialogs, clipboard text/image, toast notifications, links, single-instance)
+rfd = "0.15"
+arboard = "3.4"
+notify-rust = "4"
+open = "5"
+single-instance = "0.3"
+dirs = "5"
+
+# Serialization, crypto, backup, export, QR, images, logging
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+bytes = "1"
+rand = "0.8"
+hex = "0.4"
+subtle = "2.6"
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", features = ["simple"] }
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+qrcode = "0.14"
+url = "2.5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+# System tray: tray-icon (Win32 / macOS). Linux uses ksni (pure-Rust StatusNotifierItem over
+# D-Bus) instead, so the Linux build needs no GTK / libappindicator.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.19"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+libc = "0.2"
+# Unpacks the verified `zalom3ui-linux-*.tar.gz` release bundle for in-place self-updates.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+# Windows Hello for the app lock (UserConsentVerifier) + Media Foundation webcam capture for
+# video calls. The same `windows` / `raw-window-handle` versions GPUI already builds.
+windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_WinRT"] }
+windows-future = "0.3"
+
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+# Preserve PE debug/symbol metadata on Windows MSVC builds to avoid Microsoft Defender
+# stripped-PE ML false positives on unsigned binaries.
+strip = "none"
+
+# Linux release profile: strip ELF symbols/debug info (Cargo has no per-OS profile, so Linux
+# builds opt into this via `--profile release-linux`). Windows keeps plain `--release` above.
+[profile.release-linux]
+inherits = "release"
+strip = "symbols"
