@@ -532,6 +532,7 @@ pub enum Message {
     SetChatFontScale(f32),
     SetWindowOpacity(f32),
     SetWindowOpacityMode(WindowOpacityMode),
+    SetWindowBlur(bool),
     SetReducedMotion(bool),
     SetSoftwareRendering(bool),
     SetNotificationsEnabled(bool),
@@ -699,6 +700,7 @@ pub struct ZaloApp {
     x11_opacity_ctrl: Option<X11OpacityController>,
     last_window_transparent: Option<bool>,
     last_x11_opacity_cardinal: Option<Option<u32>>,
+    last_x11_blur: Option<bool>,
     pub window_width: f32,
     pub window_height: f32,
     /// The open window, or `None` while closed to the tray.
@@ -1010,6 +1012,7 @@ impl ZaloApp {
             x11_opacity_ctrl: None,
             last_window_transparent: None,
             last_x11_opacity_cardinal: None,
+            last_x11_blur: None,
             window_width: 1180.0,
             window_height: 760.0,
             window: None,
@@ -1410,6 +1413,25 @@ impl ZaloApp {
         None
     }
 
+    /// Loads and decodes a local image file (e.g. a chat wallpaper) on demand.
+    pub fn local_image(&self, path: &str) -> Option<pictures::Picture> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(pic) = self.pictures.get(trimmed) {
+            return Some(pic);
+        }
+        if !self.hidden_to_tray
+            && !self.image_inflight.contains(trimmed)
+            && !self.image_failed.contains(trimmed)
+            && std::path::Path::new(trimmed).is_file()
+        {
+            self.pictures.request_missing(trimmed);
+        }
+        None
+    }
+
     /// Resolves the best-known avatar URL for a Zalo user ID across account, friends, DMs,
     /// loaded group member lists, friend requests, and phone search results.
     pub fn user_avatar_url(&self, user_id: &str) -> Option<&str> {
@@ -1530,7 +1552,13 @@ impl ZaloApp {
     /// Fetches the dropped or on-demand pictures that drawing asked for.
     fn fetch_wanted_pictures(&mut self, cx: &mut Context<Self>) {
         for url in self.pictures.take_wanted() {
-            let side = self.pictures.dropped_max_side(&url).unwrap_or(pictures::MAX_SIDE);
+            let side = self.pictures.dropped_max_side(&url).unwrap_or_else(|| {
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    pictures::VIEWER_MAX_SIDE
+                } else {
+                    pictures::MAX_SIDE
+                }
+            });
             if let Some(task) = self.queue_picture_fetch(&url, side) {
                 self.run_task(task, cx);
             }
@@ -1592,17 +1620,24 @@ impl ZaloApp {
                 }
                 self.last_window_transparent = None;
                 self.last_x11_opacity_cardinal = None;
+                self.last_x11_blur = None;
             }
         } else if self.x11_opacity_info.is_x11 {
             self.x11_opacity_info = Default::default();
             self.last_window_transparent = None;
             self.last_x11_opacity_cardinal = None;
+            self.last_x11_blur = None;
         }
 
         let (_, x11_cardinal, want_transparent) = self.effective_opacity_routing();
-        if self.last_window_transparent != Some(want_transparent) {
-            self.last_window_transparent = Some(want_transparent);
-            window.set_background_appearance(if want_transparent {
+        let want_blur = self.x11_opacity_info.is_x11
+            && self.x11_opacity_info.compositor_active
+            && self.settings.appearance.window_blur;
+        let effective_transparent =
+            want_transparent || (want_blur && self.x11_opacity_info.argb_visual);
+        if self.last_window_transparent != Some(effective_transparent) {
+            self.last_window_transparent = Some(effective_transparent);
+            window.set_background_appearance(if effective_transparent {
                 WindowBackgroundAppearance::Transparent
             } else {
                 WindowBackgroundAppearance::Opaque
@@ -1613,6 +1648,12 @@ impl ZaloApp {
                 self.last_x11_opacity_cardinal = Some(x11_cardinal);
                 if let Some(ref ctrl) = self.x11_opacity_ctrl {
                     ctrl.set_opacity(id, x11_cardinal);
+                }
+            }
+            if self.last_x11_blur != Some(want_blur) {
+                self.last_x11_blur = Some(want_blur);
+                if let Some(ref ctrl) = self.x11_opacity_ctrl {
+                    ctrl.set_blur_behind(id, want_blur);
                 }
             }
         }

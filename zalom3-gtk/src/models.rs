@@ -632,6 +632,8 @@ pub struct AppearanceSettings {
     pub window_opacity: f32,
     #[serde(default)]
     pub window_opacity_mode: WindowOpacityMode,
+    #[serde(default)]
+    pub window_blur: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -644,6 +646,7 @@ impl Default for AppearanceSettings {
             chat_font_scale: 1.0,
             window_opacity: 1.0,
             window_opacity_mode: WindowOpacityMode::BackgroundOnly,
+            window_blur: false,
         }
     }
 }

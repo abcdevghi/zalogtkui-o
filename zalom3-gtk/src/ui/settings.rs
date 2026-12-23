@@ -678,6 +678,21 @@ fn view_appearance_page(
             block.into_any_element()
         }),
         toggle(
+            "window-blur",
+            "Window blur (X11 compositor)",
+            if app.x11_opacity_info.is_x11 {
+                if app.x11_opacity_info.compositor_active {
+                    "Requests compositor blur behind the window (KWin / Picom), even at 100% opacity"
+                } else {
+                    "No X11 compositor detected — blur requires KWin, Picom, or another X11 compositor"
+                }
+            } else {
+                "Requests compositor blur behind the window when supported"
+            },
+            ap.window_blur,
+            Message::SetWindowBlur,
+        ),
+        toggle(
             "reduced",
             "Reduced motion",
             "Minimize transitions and animations",

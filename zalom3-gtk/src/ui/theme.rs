@@ -772,18 +772,22 @@ impl GtkPalette {
 
     /// Applies background-only window transparency (`0.40..=1.0`).
     ///
-    /// Text, icons, avatars, message bubbles, borders, and floating popovers/menus remain opaque;
-    /// only the window, sidebar, header bar, card, and chat background layers become translucent.
+    /// Follows a layered surface hierarchy: base window/pane backdrops take `opacity`, chrome
+    /// bars (`surface_container`) use a slightly denser translucent veil, inner cards sitting on top
+    /// of a pane backdrop use a crisper high-alpha fill so stacked layers never mud together, and
+    /// text, icons, avatars, message bubbles, and floating popovers remain opaque.
     pub fn with_window_opacity(mut self, opacity: f32) -> Self {
         if opacity >= 0.999 {
             return self;
         }
         let a = opacity.clamp(0.40, 1.0);
+        let bar_a = (a + (1.0 - a) * 0.48).min(0.96);
+        let card_a = (a + (1.0 - a) * 0.65).min(0.97);
         self.background = self.background.alpha(a);
         self.surface = self.surface.alpha(a);
-        self.surface_container_lowest = self.surface_container_lowest.alpha(a);
-        self.surface_container_low = self.surface_container_low.alpha(a);
-        self.surface_container = self.surface_container.alpha(a);
+        self.surface_container_lowest = self.surface_container_lowest.alpha(card_a);
+        self.surface_container_low = self.surface_container_low.alpha(card_a);
+        self.surface_container = self.surface_container.alpha(bar_a);
         self.chat.chat_bg = self.chat.chat_bg.alpha(a);
         self
     }

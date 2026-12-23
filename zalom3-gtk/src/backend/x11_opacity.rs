@@ -41,6 +41,7 @@ mod imp {
         conn: RustConnection,
         screen_num: usize,
         opacity_atom: Atom,
+        blur_atom: Atom,
         cm_atom: Atom,
     }
 
@@ -49,6 +50,12 @@ mod imp {
             let (conn, screen_num) = x11rb::connect(None).ok()?;
             let opacity_atom = conn
                 .intern_atom(false, b"_NET_WM_WINDOW_OPACITY")
+                .ok()?
+                .reply()
+                .ok()?
+                .atom;
+            let blur_atom = conn
+                .intern_atom(false, b"_KDE_NET_WM_BLUR_BEHIND_REGION")
                 .ok()?
                 .reply()
                 .ok()?
@@ -64,6 +71,7 @@ mod imp {
                 conn,
                 screen_num,
                 opacity_atom,
+                blur_atom,
                 cm_atom,
             })
         }
@@ -108,6 +116,26 @@ mod imp {
             }
             self.conn.flush().is_ok()
         }
+
+        /// Requests X11 compositor blur behind the whole window (`_KDE_NET_WM_BLUR_BEHIND_REGION = [0]`),
+        /// supported by KWin and Picom-style compositors.
+        pub fn set_blur_behind(&self, window_id: u32, enabled: bool) -> bool {
+            let res = if enabled {
+                self.conn.change_property32(
+                    PropMode::REPLACE,
+                    window_id,
+                    self.blur_atom,
+                    AtomEnum::CARDINAL,
+                    &[0],
+                )
+            } else {
+                self.conn.delete_property(window_id, self.blur_atom)
+            };
+            if res.is_err() {
+                return false;
+            }
+            self.conn.flush().is_ok()
+        }
     }
 }
 
@@ -127,6 +155,10 @@ mod imp {
         }
 
         pub fn set_opacity(&self, _window_id: u32, _cardinal: Option<u32>) -> bool {
+            false
+        }
+
+        pub fn set_blur_behind(&self, _window_id: u32, _enabled: bool) -> bool {
             false
         }
     }

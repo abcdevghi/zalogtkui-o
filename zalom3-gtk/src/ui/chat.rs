@@ -931,17 +931,40 @@ pub fn view_chat_pane(
     // ---- Bottom composer (shared component in `composer.rs`)
     let composer_el = composer::view_composer(app, thread, &p, window, cx);
 
+    let wallpaper_img = app
+        .settings
+        .per_chat_wallpapers
+        .get(&thread_key)
+        .or(app.settings.wallpaper_path.as_ref())
+        .and_then(|path| app.local_image(path));
     let mut pane = div()
         .size_full()
         .relative()
-        .bg(p.chat.chat_bg)
-        .child(
-            col()
-                .size_full()
-                .child(top_section)
-                .child(div().flex_1().min_h(px(0.0)).w_full().child(timeline))
-                .child(composer_el),
+        .overflow_hidden()
+        .bg(p.chat.chat_bg);
+    if let Some(wp) = wallpaper_img {
+        let wp_alpha = (app.settings.appearance.window_opacity.clamp(0.40, 1.0) * 0.34).min(0.36);
+        pane = pane.child(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .opacity(wp_alpha)
+                .child(
+                    img(ImageSource::Render(wp))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                ),
         );
+    }
+    let mut pane = pane.child(
+        col()
+            .size_full()
+            .relative()
+            .child(top_section)
+            .child(div().flex_1().min_h(px(0.0)).w_full().child(timeline))
+            .child(composer_el),
+    );
 
     // ---- Focused-message overlay (long-press / click action menu) with enter & exit presence
     let focused_msg: Option<ChatMessage> = if app.multi_select_mode {

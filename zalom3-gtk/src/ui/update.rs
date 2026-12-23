@@ -785,19 +785,43 @@ impl ZaloApp {
         self.queue_picture_fetch(url, pictures::MAX_SIDE)
     }
 
-    /// Fetches a picture and decodes it off the UI thread, scaled to fit `max_side` pixels.
+    /// Fetches a picture (remote URL or local file path) and decodes it off the UI thread,
+    /// scaled to fit `max_side` pixels.
     pub(crate) fn queue_picture_fetch(&mut self, url: &str, max_side: u32) -> Option<Task<Message>> {
         let normalized = crate::backend::media_cache::normalize_media_url(url).into_owned();
+        if self.hidden_to_tray || normalized.is_empty() {
+            return None;
+        }
+        let is_remote =
+            normalized.starts_with("http://") || normalized.starts_with("https://");
+        let is_local_file = !is_remote && std::path::Path::new(&normalized).is_file();
         // Nothing is drawn while hidden to the tray; `reload_images_on_screen` fetches on return.
-        if self.hidden_to_tray
-            || normalized.is_empty()
-            || !(normalized.starts_with("http://") || normalized.starts_with("https://"))
+        if (!is_remote && !is_local_file)
             || !self.pictures.needs_fetch(&normalized, max_side)
             || !self.image_inflight.insert(normalized.clone())
         {
             return None;
         }
         self.image_failed.remove(&normalized);
+        if is_local_file {
+            let path = normalized.clone();
+            return Some(Task::perform(
+                async move {
+                    let picture = match tokio::fs::read(&path).await {
+                        Ok(bytes) => tokio::task::spawn_blocking(move || {
+                            pictures::decode(&bytes, max_side)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                        .ok_or_else(|| "Not a picture".to_string()),
+                        Err(err) => Err(err.to_string()),
+                    };
+                    (normalized, picture)
+                },
+                |(url, picture)| Message::ImageLoaded { url, picture },
+            ));
+        }
         let cache = self.backend.media_cache.clone();
         Some(Task::perform(
             async move {
@@ -4653,6 +4677,11 @@ impl ZaloApp {
             }
             Message::SetWindowOpacityMode(mode) => {
                 self.settings.appearance.window_opacity_mode = mode;
+                self.save_settings();
+                Task::none()
+            }
+            Message::SetWindowBlur(v) => {
+                self.settings.appearance.window_blur = v;
                 self.save_settings();
                 Task::none()
             }
