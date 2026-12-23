@@ -10325,6 +10325,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-future 0.3.2",
  "winreg 0.52.0",
+ "x11rb",
  "zalo-proto",
  "zalo-server",
  "zip",
