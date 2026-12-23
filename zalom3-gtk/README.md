@@ -2,6 +2,8 @@
 
 **Zalỏ** is a **100% pure-Rust** native desktop client for a **personal Zalo account** skinned exclusively with a **GTK4 / Libadwaita** visual design system (replacing Material 3 Expressive entirely).
 
+Fork of [`ReptalicaReborn/zalom3uiwindows`](https://github.com/ReptalicaReborn/zalom3uiwindows) — the GTK4 / Libadwaita Linux port of the Zalỏ desktop client.
+
 It embeds the Rust core (`zalo-proto`, `zalo-media`, `zalo-server`) from [`ReptalicaReborn/zalom3ui`](https://github.com/ReptalicaReborn/zalom3ui) inside a single native [GPUI](https://gpui.rs) executable rendering through Vulkan on Wayland or X11 in a **2-process Eco Tray architecture** (headless background tray daemon + on-demand GPUI window).
 
 > [!WARNING]
