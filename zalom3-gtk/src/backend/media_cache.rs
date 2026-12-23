@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
+use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
@@ -470,6 +471,204 @@ impl MediaCache {
         }
         Ok(())
     }
+
+    fn downloads_index_path(&self) -> PathBuf {
+        self.cache_dir.join("downloads.json")
+    }
+
+    fn read_downloads_index(&self) -> HashMap<String, String> {
+        fs::read(self.downloads_index_path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_downloads_index(&self, index: &HashMap<String, String>) {
+        if let Ok(bytes) = serde_json::to_vec(index) {
+            let _ = atomic_write_bytes_no_sync(&self.downloads_index_path(), &bytes);
+        }
+    }
+
+    /// Returns the cached local path for a previously downloaded attachment if it still exists.
+    pub fn cached_download_path(&self, url: &str) -> Option<PathBuf> {
+        let normalized = normalize_media_url(url);
+        let index = self.read_downloads_index();
+        let path = PathBuf::from(index.get(normalized.as_ref())?);
+        path.is_file().then_some(path)
+    }
+
+    /// Downloads an attachment into the user's Downloads folder under its real name (or reuses the
+    /// cached copy), records the URL -> path mapping, and returns the local path.
+    pub async fn download_to_file(&self, url: &str, suggested_name: &str) -> Result<PathBuf, String> {
+        if let Some(path) = self.cached_download_path(url) {
+            return Ok(path);
+        }
+        let parsed = validate_media_url(url)?;
+        let normalized = parsed.as_str().to_string();
+        let dir = downloads_dir();
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+
+        let mut index = self.read_downloads_index();
+        let filename = local_download_name(suggested_name, &normalized);
+        let dest = unique_download_path(&dir, &filename, &normalized, &index);
+
+        let mut resp = self
+            .client
+            .get(&normalized)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to download file: {e}"))?;
+        if matches!(resp.status().as_u16(), 401 | 403) && is_zalo_cdn_host(parsed.host_str()) {
+            if let Ok(retry) = self
+                .client
+                .get(&normalized)
+                .header(reqwest::header::REFERER, "https://chat.zalo.me/")
+                .header(reqwest::header::ORIGIN, "https://chat.zalo.me")
+                .send()
+                .await
+            {
+                resp = retry;
+            }
+        }
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Download failed: HTTP {} for {normalized}",
+                resp.status().as_u16()
+            ));
+        }
+        if response_is_html(&resp) {
+            return Err("Download failed: server returned an HTML page instead of a file".to_string());
+        }
+
+        let tmp = dir.join(format!(
+            ".{}.{}.part",
+            std::process::id(),
+            cache_key_for_url(&normalized)
+        ));
+        let write_result: Result<(), String> = async {
+            let mut file = tokio::fs::File::create(&tmp)
+                .await
+                .map_err(|e| format!("Failed to create {}: {e}", tmp.display()))?;
+            let mut stream = resp.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|e| format!("Failed to read download body: {e}"))?;
+                tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
+                    .await
+                    .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+            }
+            tokio::io::AsyncWriteExt::flush(&mut file)
+                .await
+                .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+            Ok(())
+        }
+        .await;
+        if let Err(err) = write_result {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(err);
+        }
+        if let Err(e) = tokio::fs::rename(&tmp, &dest).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(format!("Failed to save {}: {e}", dest.display()));
+        }
+
+        index.insert(normalized, dest.to_string_lossy().into_owned());
+        self.save_downloads_index(&index);
+        Ok(dest)
+    }
+}
+
+/// The user's Downloads folder (`~/Downloads` fallback when XDG lookup is unavailable).
+pub fn downloads_dir() -> PathBuf {
+    dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+        .unwrap_or_else(|| PathBuf::from("Downloads"))
+}
+
+/// User-facing filename sanitizer: keeps Unicode letters/digits, spaces and common filename
+/// punctuation while stripping path separators and control characters.
+pub fn sanitize_download_filename(name: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')' | '&' | '+' | ',' | '\'') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed.is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        trimmed.chars().take(150).collect()
+    }
+}
+
+/// Derives the download filename from the attachment's display name, falling back to the URL's
+/// final path segment for an extension or when no usable name was supplied.
+fn local_download_name(suggested_name: &str, url: &str) -> String {
+    let url_name = url::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.path_segments()
+                .and_then(|mut s| s.next_back())
+                .map(|s| s.to_string())
+        })
+        .map(|s| sanitize_download_filename(&s))
+        .filter(|s| s != "attachment.bin");
+    let base = sanitize_download_filename(suggested_name);
+    let has_ext = Path::new(&base).extension().is_some();
+    if base == "attachment.bin" {
+        return url_name.unwrap_or(base);
+    }
+    if !has_ext {
+        if let Some(ext) = url_name
+            .as_deref()
+            .and_then(|n| Path::new(n).extension())
+            .and_then(|e| e.to_str())
+        {
+            return format!("{base}.{ext}");
+        }
+    }
+    base
+}
+
+fn unique_download_path(
+    dir: &Path,
+    filename: &str,
+    normalized_url: &str,
+    index: &HashMap<String, String>,
+) -> PathBuf {
+    let candidate = dir.join(filename);
+    let claimed_by_other_url = index
+        .iter()
+        .any(|(u, p)| u != normalized_url && Path::new(p) == candidate);
+    if !candidate.exists() || !claimed_by_other_url {
+        return candidate;
+    }
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename);
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    for n in 1..10_000u32 {
+        let candidate = dir.join(format!("{stem} ({n}){ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(filename)
 }
 
 /// Best-effort: sets `path`'s modification time to now (used as the LRU clock for pruning).

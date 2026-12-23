@@ -4291,6 +4291,32 @@ impl ZaloApp {
                     Message::ActionResult,
                 )
             }
+            Message::OpenDownloadedFile {
+                url,
+                suggested_name,
+            } => {
+                let cache = self.backend.media_cache.clone();
+                self.show_toast(format!("Opening {suggested_name}…"));
+                Task::perform(
+                    async move {
+                        let path = cache.download_to_file(&url, &suggested_name).await?;
+                        tokio::task::spawn_blocking(move || {
+                            open::that(&path).map_err(|e| {
+                                format!("Failed to open {}: {e}", path.display())
+                            })
+                        })
+                        .await
+                        .map_err(|e| format!("Failed to open file: {e}"))?
+                    },
+                    Message::OpenDownloadedFileFinished,
+                )
+            }
+            Message::OpenDownloadedFileFinished(result) => {
+                if let Err(err) = result {
+                    self.show_toast(err);
+                }
+                Task::none()
+            }
             Message::OpenHistorySyncModal => {
                 self.active_modal = Some(ActiveModal::HistorySync);
                 let b = self.backend.clone();

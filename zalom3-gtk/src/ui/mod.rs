@@ -504,6 +504,8 @@ pub enum Message {
     LightboxStep(isize),
     LightboxZoom(f32),
     SaveMediaToDisk { url: String, suggested_name: String },
+    OpenDownloadedFile { url: String, suggested_name: String },
+    OpenDownloadedFileFinished(Result<(), String>),
     OpenHistorySyncModal,
     HistorySyncLoaded(Result<HistorySyncStatus, String>),
     StartHistorySync,

@@ -3293,12 +3293,14 @@ fn view_attachment(
         "file" => {
             let name = att.title.as_deref().unwrap_or("Attachment");
             let size = att.size.map(format_bytes).unwrap_or_default();
-            let ext = att
-                .file_ext
-                .clone()
-                .unwrap_or_default()
-                .to_ascii_uppercase();
+            let file_ext = att.file_ext.as_deref().unwrap_or("").trim().trim_start_matches('.');
+            let ext = file_ext.to_ascii_uppercase();
             let href = att.href.clone().unwrap_or_default();
+            let mut suggested_name = name.to_string();
+            if !file_ext.is_empty() && std::path::Path::new(name).extension().is_none() {
+                suggested_name.push('.');
+                suggested_name.push_str(file_ext);
+            }
             let badge = div()
                 .size(px(40.0))
                 .flex_none()
@@ -3340,7 +3342,10 @@ fn view_attachment(
                         .motion(motion)
                         .px(px(12.0))
                         .py(px(10.0))
-                        .on_click_msg(Message::OpenExternalUrl(href), cx)
+                        .on_click_msg(
+                            Message::OpenDownloadedFile { url: href, suggested_name },
+                            cx,
+                        )
                         .child(card_inner),
                 )
                 .into_any_element()
