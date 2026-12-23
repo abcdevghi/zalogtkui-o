@@ -934,7 +934,7 @@ pub fn view_chat_pane(
     let wallpaper_img = app
         .settings
         .per_chat_wallpapers
-        .get(&thread_key)
+        .get(&key)
         .or(app.settings.wallpaper_path.as_ref())
         .and_then(|path| app.local_image(path));
     let mut pane = div()
