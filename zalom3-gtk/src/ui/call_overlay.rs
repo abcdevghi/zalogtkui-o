@@ -95,17 +95,12 @@ pub fn view_call_overlay(
         other => other.to_string(),
     };
 
-    let avatar_url = app
-        .threads
-        .iter()
-        .find(|th| th.id == call.caller_id)
-        .map(|th| th.avatar.clone())
-        .unwrap_or_default();
+    let caller_avatar = app.user_avatar(&call.caller_id);
     let avatar_key = format!("user:{}", call.caller_id);
     let make_avatar = |size: f32| {
         avatar(
             &caller_name,
-            app.image(&avatar_url),
+            caller_avatar.clone(),
             &avatar_key,
             false,
             size,

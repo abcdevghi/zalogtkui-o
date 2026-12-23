@@ -35,12 +35,13 @@ fn active_thread_uses_media_url(
     let Some(thread) = active else { return false };
     let key = thread.key();
     let Some(list) = messages.get(&key) else { return false };
+    let normalized = crate::backend::media_cache::normalize_media_url(url);
     cache.get((revision, key), || {
         Rc::new(list.iter()
             .filter_map(|msg| msg.attachment.as_ref()?.display_image_url())
-            .map(str::to_owned)
+            .map(|u| crate::backend::media_cache::normalize_media_url(u).into_owned())
             .collect())
-    }).contains(url)
+    }).contains(normalized.as_ref())
 }
 
 /// One running request per resource. The bool records demand since it started.
@@ -150,6 +151,7 @@ impl ZaloApp {
     }
 
     pub fn current_palette(&self) -> GtkPalette {
+        let (bg_opacity, _, _) = self.effective_opacity_routing();
         GtkPalette::from_settings(
             &self.settings.appearance,
             self.system_dark,
@@ -157,7 +159,7 @@ impl ZaloApp {
             None,
         )
         .apply_system_gtk(&self.system_gtk, &self.settings.appearance, None)
-        .with_window_opacity(self.settings.appearance.window_opacity)
+        .with_window_opacity(bg_opacity)
     }
 
     pub(crate) fn save_settings(&self) {
@@ -559,13 +561,31 @@ impl ZaloApp {
         let mut urls: Vec<String> = Vec::new();
         urls.extend(self.status.own_avatar.clone());
         urls.extend(self.threads.iter().map(|t| t.avatar.clone()));
-        if !self.settings.data_saver {
-            if let Some(msgs) = self.active_thread.as_ref().and_then(|a| self.messages_by_thread.get(&a.key())) {
-                urls.extend(
-                    msgs.iter()
-                        .filter_map(|m| m.attachment.as_ref().and_then(|a| a.display_image_url()))
-                        .map(str::to_string),
-                );
+        urls.extend(self.friends.iter().map(|f| f.avatar.clone()));
+        urls.extend(self.friend_requests.iter().map(|r| r.avatar.clone()));
+        urls.extend(self.sent_requests.iter().map(|r| r.avatar.clone()));
+        if let Some(u) = &self.found_user {
+            urls.push(u.avatar.clone());
+        }
+        if let Some(key) = self.active_thread.as_ref().map(ThreadRef::key) {
+            if let Some(info) = self.thread_info.get(&key) {
+                urls.extend(info.members.iter().map(|m| m.avatar.clone()));
+                urls.extend(info.common_groups.iter().map(|g| g.avatar.clone()));
+            }
+            if let Some(msgs) = self.messages_by_thread.get(&key) {
+                for m in msgs {
+                    if let Some(att) = &m.attachment {
+                        if matches!(att.kind.as_deref(), Some("contact" | "card")) {
+                            if let Some(u) = att.remote_avatar().or_else(|| att.remote_thumb()) {
+                                urls.push(u.to_string());
+                            }
+                        } else if !self.settings.data_saver {
+                            if let Some(u) = att.display_image_url() {
+                                urls.push(u.to_string());
+                            }
+                        }
+                    }
+                }
             }
         }
         urls.extend(self.sticker_results.iter().take(12).map(|s| s.url.clone()));
@@ -767,29 +787,38 @@ impl ZaloApp {
 
     /// Fetches a picture and decodes it off the UI thread, scaled to fit `max_side` pixels.
     pub(crate) fn queue_picture_fetch(&mut self, url: &str, max_side: u32) -> Option<Task<Message>> {
+        let normalized = crate::backend::media_cache::normalize_media_url(url).into_owned();
         // Nothing is drawn while hidden to the tray; `reload_images_on_screen` fetches on return.
         if self.hidden_to_tray
-            || url.is_empty()
-            || !(url.starts_with("http://") || url.starts_with("https://"))
-            || !self.pictures.needs_fetch(url, max_side)
-            || !self.image_inflight.insert(url.to_string())
+            || normalized.is_empty()
+            || !(normalized.starts_with("http://") || normalized.starts_with("https://"))
+            || !self.pictures.needs_fetch(&normalized, max_side)
+            || !self.image_inflight.insert(normalized.clone())
         {
             return None;
         }
-        self.image_failed.remove(url);
+        self.image_failed.remove(&normalized);
         let cache = self.backend.media_cache.clone();
-        let url_owned = url.to_string();
         Some(Task::perform(
             async move {
-                let picture = match cache.fetch_bytes(&url_owned).await {
-                    Ok(bytes) => tokio::task::spawn_blocking(move || pictures::decode(&bytes, max_side))
-                        .await
-                        .ok()
-                        .flatten()
-                        .ok_or_else(|| "Not a picture".to_string()),
+                let picture = match cache.fetch_bytes(&normalized).await {
+                    Ok(bytes) => {
+                        match tokio::task::spawn_blocking(move || pictures::decode(&bytes, max_side))
+                            .await
+                            .ok()
+                            .flatten()
+                        {
+                            Some(decoded) => Ok(decoded),
+                            None => {
+                                // Evict potentially poisoned HTML/error cache entry so future attempts recover cleanly.
+                                cache.invalidate(&normalized).await;
+                                Err("Not a picture".to_string())
+                            }
+                        }
+                    }
                     Err(err) => Err(err),
                 };
-                (url_owned, picture)
+                (normalized, picture)
             },
             |(url, picture)| Message::ImageLoaded { url, picture },
         ))
@@ -820,10 +849,18 @@ impl ZaloApp {
 
     fn upsert_chat_message(&mut self, mut msg: ChatMessage, tasks: &mut Vec<Task<Message>>) {
         normalize_own_message(&mut msg, self.status.own_id.as_deref());
-        if !self.settings.data_saver {
-            if let Some(u) = msg.attachment.as_ref().and_then(|a| a.display_image_url()) {
-                if let Some(t) = self.queue_image_fetch(u) {
-                    tasks.push(t);
+        if let Some(att) = &msg.attachment {
+            if matches!(att.kind.as_deref(), Some("contact" | "card")) {
+                if let Some(u) = att.remote_avatar().or_else(|| att.remote_thumb()) {
+                    if let Some(t) = self.queue_image_fetch(u) {
+                        tasks.push(t);
+                    }
+                }
+            } else if !self.settings.data_saver {
+                if let Some(u) = att.display_image_url() {
+                    if let Some(t) = self.queue_image_fetch(u) {
+                        tasks.push(t);
+                    }
                 }
             }
         }
@@ -1549,15 +1586,19 @@ impl ZaloApp {
                 )
             }
             Message::RetryConnection => {
+                self.image_failed.clear();
                 let b = self.backend.clone();
                 let s = self.settings.server.clone();
-                Task::perform(
-                    async move {
-                        b.request_json::<SessionStatus>(&s, "POST", "/api/retry", None)
-                            .await
-                    },
-                    Message::StatusLoaded,
-                )
+                Task::batch(vec![
+                    Task::perform(
+                        async move {
+                            b.request_json::<SessionStatus>(&s, "POST", "/api/retry", None)
+                                .await
+                        },
+                        Message::StatusLoaded,
+                    ),
+                    self.reload_images_on_screen(),
+                ])
             }
             Message::ToggleLoginHelp => {
                 self.login_help_expanded = !self.login_help_expanded;
@@ -1892,11 +1933,27 @@ impl ZaloApp {
                     |_| Message::Noop,
                 );
 
+                let thread_avatar = self
+                    .threads
+                    .iter()
+                    .find(|t| t.kind == tref.kind && t.id == tref.id)
+                    .map(|t| t.avatar.clone())
+                    .filter(|a| !a.trim().is_empty())
+                    .or_else(|| {
+                        (tref.kind == "user")
+                            .then(|| self.user_avatar_url(&tref.id).map(str::to_string))
+                            .flatten()
+                    });
                 let mut tasks = vec![
                     pres_task,
                     self.fetch_messages_task(tref.clone(), None),
                     self.fetch_thread_info_task(tref),
                 ];
+                if let Some(url) = thread_avatar {
+                    if let Some(t) = self.queue_image_fetch(&url) {
+                        tasks.push(t);
+                    }
+                }
                 // Opening a chat reads it: the badge goes at once and the core sends "seen".
                 tasks.extend(self.mark_open_chat_read());
                 Task::batch(tasks)
@@ -2113,12 +2170,18 @@ impl ZaloApp {
                         incoming.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
                         let incoming_len = incoming.len();
                         for m in &incoming {
-                            if !self.settings.data_saver {
-                                if let Some(u) =
-                                    m.attachment.as_ref().and_then(|a| a.display_image_url())
-                                {
-                                    if let Some(t) = self.queue_image_fetch(u) {
-                                        tasks.push(t);
+                            if let Some(att) = &m.attachment {
+                                if matches!(att.kind.as_deref(), Some("contact" | "card")) {
+                                    if let Some(u) = att.remote_avatar().or_else(|| att.remote_thumb()) {
+                                        if let Some(t) = self.queue_image_fetch(u) {
+                                            tasks.push(t);
+                                        }
+                                    }
+                                } else if !self.settings.data_saver {
+                                    if let Some(u) = att.display_image_url() {
+                                        if let Some(t) = self.queue_image_fetch(u) {
+                                            tasks.push(t);
+                                        }
                                     }
                                 }
                             }
@@ -2313,8 +2376,19 @@ impl ZaloApp {
                 if let Some(old) = self.thread_info.get(&key) {
                     info.ttl_ms = old.ttl_ms;
                 }
+                let mut tasks = Vec::new();
+                for m in &info.members {
+                    if let Some(t) = self.queue_image_fetch(&m.avatar) {
+                        tasks.push(t);
+                    }
+                }
+                for g in &info.common_groups {
+                    if let Some(t) = self.queue_image_fetch(&g.avatar) {
+                        tasks.push(t);
+                    }
+                }
                 self.thread_info.insert(key, info);
-                Task::none()
+                Task::batch(tasks)
             }
             Message::ComposerTextChanged(v) => {
                 self.composer_text = v.clone();
@@ -3685,26 +3759,69 @@ impl ZaloApp {
                     self.join_link_error = None;
                 }
                 self.active_modal = Some(ActiveModal::Contacts { tab });
-                Task::batch(vec![
+                let mut tasks = vec![
                     self.fetch_friends_task(),
                     self.fetch_friend_requests_task(),
-                ])
+                ];
+                let existing_avatars: Vec<String> = self
+                    .friends
+                    .iter()
+                    .map(|f| f.avatar.clone())
+                    .chain(self.friend_requests.iter().map(|r| r.avatar.clone()))
+                    .chain(self.sent_requests.iter().map(|r| r.avatar.clone()))
+                    .chain(self.found_user.iter().map(|u| u.avatar.clone()))
+                    .collect();
+                for url in existing_avatars {
+                    if let Some(t) = self.queue_image_fetch(&url) {
+                        tasks.push(t);
+                    }
+                }
+                Task::batch(tasks)
             }
             Message::FriendsLoaded(res) => {
+                let mut tasks = Vec::new();
                 if let Ok(list) = res {
+                    let avatar_by_id: HashMap<&str, &str> = list
+                        .iter()
+                        .filter(|f| !f.avatar.trim().is_empty())
+                        .map(|f| (f.id.as_str(), f.avatar.as_str()))
+                        .collect();
+                    for f in &list {
+                        if let Some(t) = self.queue_image_fetch(&f.avatar) {
+                            tasks.push(t);
+                        }
+                    }
+                    // Fill any empty DM thread avatar from the freshly loaded friends list.
+                    for th in &mut self.threads {
+                        if th.kind == "user" && th.avatar.trim().is_empty() {
+                            if let Some(&av) = avatar_by_id.get(th.id.as_str()) {
+                                th.avatar = av.to_string();
+                            }
+                        }
+                    }
                     self.thread_items_changed();
                     self.friends = list;
                 }
-                Task::none()
+                Task::batch(tasks)
             }
             Message::FriendRequestsLoaded { received, sent } => {
+                let mut tasks = Vec::new();
+                for req in received.iter().chain(sent.iter()) {
+                    if let Some(t) = self.queue_image_fetch(&req.avatar) {
+                        tasks.push(t);
+                    }
+                }
                 self.friend_requests = received;
                 self.sent_requests = sent;
-                Task::none()
+                Task::batch(tasks)
             }
             Message::OpenUserThread { user_id, name } => {
                 self.active_modal = None;
                 let tref = ThreadRef::new("user", user_id.clone());
+                let avatar = self
+                    .user_avatar_url(&user_id)
+                    .unwrap_or_default()
+                    .to_string();
                 if !self.threads.iter().any(|t| t.kind == tref.kind && t.id == tref.id) {
                     self.thread_items_changed();
                     self.threads.insert(
@@ -3713,6 +3830,7 @@ impl ZaloApp {
                             id: user_id,
                             kind: "user".to_string(),
                             name,
+                            avatar,
                             ..Default::default()
                         },
                     );
@@ -3779,7 +3897,11 @@ impl ZaloApp {
             }
             Message::FoundUserLoaded(res) => {
                 match res {
-                    Ok(u) => self.found_user = Some(u),
+                    Ok(u) => {
+                        let fetch = self.queue_image_fetch(&u.avatar);
+                        self.found_user = Some(u);
+                        return fetch.unwrap_or_else(Task::none);
+                    }
                     Err(err) => {
                         self.found_user = None;
                         self.show_toast(err);
@@ -4529,6 +4651,11 @@ impl ZaloApp {
                 self.save_settings();
                 Task::none()
             }
+            Message::SetWindowOpacityMode(mode) => {
+                self.settings.appearance.window_opacity_mode = mode;
+                self.save_settings();
+                Task::none()
+            }
             Message::SetReducedMotion(v) => {
                 self.settings.reduced_motion = v;
                 self.save_settings();
@@ -5048,7 +5175,7 @@ impl ZaloApp {
                         self.pictures.insert(url, decoded);
                     }
                     Err(err) => {
-                        tracing::debug!("Picture failed to load ({url}): {err}");
+                        tracing::warn!("Picture failed to load ({url}): {err}");
                         self.image_failed.insert(url);
                     }
                 }

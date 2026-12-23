@@ -10,7 +10,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, SharedString, SpringAnimation, Styled as _, Window,
 };
 
-use crate::models::{ChatAccent, ThemeMode};
+use crate::models::{ChatAccent, ThemeMode, WindowOpacityMode};
 use crate::ui::icons::{
     svg_icon, svg_raw, ICON_BACK, ICON_CHAT, ICON_CHECK, ICON_CHEVRON_RIGHT, ICON_CLOUD, ICON_CODE,
     ICON_COMPUTER, ICON_COPY, ICON_DELETE, ICON_DOWNLOAD, ICON_EXTRAS, ICON_LOCK, ICON_PALETTE,
@@ -354,7 +354,7 @@ fn view_top_page(app: &ZaloApp, p: &GtkPalette, cx: &mut Context<ZaloApp>) -> An
 
     if app.status.is_logged_in() {
         let name = app.status.own_name.clone().unwrap_or_else(|| "Zalo account".to_string());
-        let image = app.status.own_avatar.as_deref().and_then(|u| app.image(u));
+        let image = app.status.own_avatar.as_deref().and_then(|u| app.avatar_image(u));
         let key = app.status.own_id.clone().unwrap_or_else(|| "me".to_string());
         out.push(
             row()
@@ -622,16 +622,26 @@ fn view_appearance_page(
                 ))
                 .into_any_element(),
         ),
-        Item::Body(
-            body(12.0)
+        Item::Body({
+            let x11 = app.x11_opacity_info;
+            let opacity_sub: &'static str = if x11.is_x11 {
+                if !x11.compositor_active {
+                    "No X11 compositor detected (e.g. picom, KWin, xfwm4) — transparency unavailable"
+                } else if !x11.argb_visual {
+                    "24-bit X11 visual — using compositor whole-window opacity"
+                } else if ap.window_opacity_mode == WindowOpacityMode::WholeWindow {
+                    "Using X11 compositor opacity across the whole window"
+                } else {
+                    "Background only — switch to Whole window if your GPU driver grays it out"
+                }
+            } else {
+                "Background only — text, bubbles, and icons stay opaque (needs a compositor)"
+            };
+            let mut block = body(12.0)
                 .child(
                     row()
                         .w_full()
-                        .child(label(
-                            "Window background opacity",
-                            "Background only — text, bubbles, and icons stay opaque (needs a compositor)",
-                            p,
-                        ))
+                        .child(label("Window opacity", opacity_sub, p))
                         .child(
                             ty::label_large(format!("{}%", (ap.window_opacity.clamp(0.40, 1.0) * 100.0).round() as u32))
                                 .text_color(p.primary),
@@ -644,9 +654,29 @@ fn view_appearance_page(
                     p,
                     |v| Message::SetWindowOpacity((v * 20.0).round() / 20.0),
                     cx,
-                ))
-                .into_any_element(),
-        ),
+                ));
+            if x11.is_x11 && x11.compositor_active && x11.argb_visual {
+                block = block.child(connected_button_group(
+                    "settings-window-opacity-mode",
+                    vec![
+                        (
+                            "Background only".into(),
+                            ap.window_opacity_mode == WindowOpacityMode::BackgroundOnly,
+                            Message::SetWindowOpacityMode(WindowOpacityMode::BackgroundOnly),
+                        ),
+                        (
+                            "Whole window".into(),
+                            ap.window_opacity_mode == WindowOpacityMode::WholeWindow,
+                            Message::SetWindowOpacityMode(WindowOpacityMode::WholeWindow),
+                        ),
+                    ],
+                    p,
+                    motion,
+                    cx,
+                ));
+            }
+            block.into_any_element()
+        }),
         toggle(
             "reduced",
             "Reduced motion",

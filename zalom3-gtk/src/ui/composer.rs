@@ -218,7 +218,7 @@ pub fn view_composer(
     let motion = app.motion();
     let key = thread.key();
     let is_group = thread.kind == "group";
-    let mut stack = col().w_full().bg(p.chat.chat_bg);
+    let mut stack = col().w_full();
 
     // A group where only the owner and deputies may post: say so instead of a field Zalo would refuse.
     let can_send = !is_group
@@ -319,7 +319,11 @@ pub fn view_composer(
                                 .gap(px(12.0))
                                 .child(widgets::avatar(
                                     &m.name,
-                                    None,
+                                    if !m.avatar.trim().is_empty() {
+                                        app.avatar_image(&m.avatar)
+                                    } else {
+                                        app.user_avatar(&m.id)
+                                    },
                                     &m.id,
                                     false,
                                     32.0,

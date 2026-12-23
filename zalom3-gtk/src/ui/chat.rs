@@ -1039,7 +1039,8 @@ fn chat_top_bar(
         .on_click_msg(Message::ToggleChatInfo, cx)
         .child(avatar(
             &thread.name,
-            app.image(&thread.avatar),
+            app.avatar_image(&thread.avatar)
+                .or_else(|| (!is_group).then(|| app.user_avatar(&thread.id)).flatten()),
             &thread.key(),
             is_group,
             36.0,
@@ -1053,7 +1054,6 @@ fn chat_top_bar(
         .h(px(64.0))
         .px(px(4.0))
         .gap(px(4.0))
-        .bg(p.chat.chat_bg)
         .border_b_1()
         .border_color(p.outline_variant);
     if app.window_width < 700.0 {
@@ -1359,12 +1359,14 @@ fn render_timeline_row(
     // Optional trailing typing row sits at `ix == env.display_items.len()`.
     if ix == env.display_items.len() {
         if let Some(who) = env.typing.as_deref() {
-            return div()
+            let el = div()
                 .w_full()
                 .px(px(8.0))
                 .pb(px(16.0))
-                .child(typing_bubble(app, env.thread.kind == "group", who, p))
+                .child(typing_bubble(app, env.thread.kind == "group", &env.thread_key, who, p))
                 .into_any_element();
+            app.schedule_wanted_pictures_if_needed(window, cx);
+            return el;
         }
         return div().into_any_element();
     }
@@ -1462,7 +1464,9 @@ fn render_timeline_row(
         }
     };
 
-    wrapper.child(row_el).into_any_element()
+    let out = wrapper.child(row_el).into_any_element();
+    app.schedule_wanted_pictures_if_needed(window, cx);
+    out
 }
 
 // ============================================================================
@@ -1745,7 +1749,7 @@ fn view_message_item(
             if last_of_run {
                 slot = slot.child(avatar(
                     &msg.from_name,
-                    None,
+                    app.user_avatar(&msg.from_id),
                     &msg.from_id,
                     false,
                     28.0,
@@ -1985,7 +1989,7 @@ fn view_album_item(
             if last_of_run {
                 slot = slot.child(avatar(
                     &first_msg.from_name,
-                    None,
+                    app.user_avatar(&first_msg.from_id),
                     &first_msg.from_id,
                     false,
                     28.0,
@@ -2617,7 +2621,13 @@ fn reactions_row(
 }
 
 /// `TypingBubble`: three smoothly pulsing dots in an incoming bubble.
-fn typing_bubble(app: &ZaloApp, is_group: bool, who: &str, p: &GtkPalette) -> Div {
+fn typing_bubble(
+    app: &ZaloApp,
+    is_group: bool,
+    thread_key: &str,
+    who: &str,
+    p: &GtkPalette,
+) -> Div {
     let dot_color = p.chat.on_incoming;
     let dots = row().gap(px(5.0)).children((0..3usize).map(move |i| {
         div()
@@ -2649,7 +2659,7 @@ fn typing_bubble(app: &ZaloApp, is_group: bool, who: &str, p: &GtkPalette) -> Di
         r = r.child(
             div().w(px(36.0)).flex_none().child(avatar(
                 who,
-                None,
+                app.sender_avatar_by_name(thread_key, who),
                 who,
                 false,
                 28.0,
@@ -3363,11 +3373,16 @@ fn view_attachment(
             let name = att.title.as_deref().unwrap_or("Contact card");
             let uid = att.user_id.clone().unwrap_or_default();
             let phone = att.phone.as_deref().unwrap_or("");
+            let contact_avatar = att
+                .remote_avatar()
+                .or_else(|| att.remote_thumb())
+                .and_then(|u| app.avatar_image(u))
+                .or_else(|| app.user_avatar(&uid));
             let mut card = row()
                 .gap(px(10.0))
                 .child(avatar(
                     name,
-                    None,
+                    contact_avatar,
                     &format!("user:{uid}"),
                     false,
                     40.0,

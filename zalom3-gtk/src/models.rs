@@ -206,19 +206,35 @@ pub struct Attachment {
     pub domain: Option<String>,
     #[serde(default)]
     pub phone: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>,
+}
+
+pub fn is_remote_media_url(raw: &str) -> bool {
+    let s = raw.trim();
+    s.starts_with("http://") || s.starts_with("https://") || s.starts_with("//")
 }
 
 impl Attachment {
     pub fn remote_thumb(&self) -> Option<&str> {
         self.thumb
             .as_deref()
-            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .map(str::trim)
+            .filter(|s| is_remote_media_url(s))
     }
 
     pub fn remote_href(&self) -> Option<&str> {
         self.href
             .as_deref()
-            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .map(str::trim)
+            .filter(|s| is_remote_media_url(s))
+    }
+
+    pub fn remote_avatar(&self) -> Option<&str> {
+        self.avatar
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| is_remote_media_url(s))
     }
 
     pub fn display_image_url(&self) -> Option<&str> {
@@ -366,6 +382,8 @@ pub struct ThreadMessagesResponse {
 pub struct GroupMember {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub avatar: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -587,6 +605,16 @@ impl ChatAccent {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WindowOpacityMode {
+    /// Translucent background layers only (keeps text, icons, and bubbles at 100% opacity).
+    #[default]
+    BackgroundOnly,
+    /// Whole-window X11 compositor opacity (`_NET_WM_WINDOW_OPACITY`), keeping GPUI surfaces opaque.
+    WholeWindow,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceSettings {
@@ -602,6 +630,8 @@ pub struct AppearanceSettings {
     pub chat_font_scale: f32,
     #[serde(default = "default_one")]
     pub window_opacity: f32,
+    #[serde(default)]
+    pub window_opacity_mode: WindowOpacityMode,
 }
 
 impl Default for AppearanceSettings {
@@ -613,6 +643,7 @@ impl Default for AppearanceSettings {
             tinted_background: false,
             chat_font_scale: 1.0,
             window_opacity: 1.0,
+            window_opacity_mode: WindowOpacityMode::BackgroundOnly,
         }
     }
 }

@@ -99,7 +99,8 @@ pub fn view_chat_info(
         .items_center()
         .child(avatar(
             &thread.name,
-            app.image(&thread.avatar),
+            app.avatar_image(&thread.avatar)
+                .or_else(|| (!is_group).then(|| app.user_avatar(&thread.id)).flatten()),
             &key,
             is_group,
             92.0,
@@ -425,10 +426,16 @@ pub fn view_chat_info(
                             && !is_creator
                             && !is_self_user
                             && (can_manage_deputies || !is_dep);
+                        let member_avatar = if !m.avatar.trim().is_empty() {
+                            app.avatar_image(&m.avatar)
+                        } else {
+                            app.user_avatar(&m.id)
+                        };
                         member_row(
                             rid(&format!("member-{idx}")),
                             &m.id,
                             &m.name,
+                            member_avatar,
                             is_dep,
                             is_creator,
                             can_manage_deputies && !is_self_user,
@@ -544,7 +551,7 @@ pub fn view_chat_info(
                             .on_click_msg(Message::SelectThread(g.thread_ref()), cx)
                             .child(avatar(
                                 &g_name,
-                                app.image(&g.avatar),
+                                app.avatar_image(&g.avatar),
                                 &g.key(),
                                 true,
                                 36.0,
@@ -1286,6 +1293,7 @@ fn member_row(
     id: SharedString,
     user_id: &str,
     name: &str,
+    member_avatar: Option<crate::ui::pictures::Picture>,
     is_deputy: bool,
     is_creator: bool,
     can_manage_deputies: bool,
@@ -1318,7 +1326,7 @@ fn member_row(
         .flex_row()
         .items_center()
         .gap(px(10.0))
-        .child(avatar(name, None, user_id, false, 36.0, hide_avatars, p))
+        .child(avatar(name, member_avatar, user_id, false, 36.0, hide_avatars, p))
         .child(name_col);
     if can_manage_deputies && !is_creator {
         r = r.child(text_button(

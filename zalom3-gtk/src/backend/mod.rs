@@ -22,6 +22,7 @@ pub mod tray;
 pub mod updater;
 pub mod voice_player;
 pub mod windows_hello;
+pub mod x11_opacity;
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};

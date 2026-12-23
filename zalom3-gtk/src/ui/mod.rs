@@ -40,12 +40,13 @@ use gpui_kit::{
 use crate::backend::relay::RelayStatusDto;
 use crate::backend::tray::{spawn_system_tray, TrayHandle};
 pub use crate::backend::windows_hello::{HelloAvailability, HelloOutcome};
+use crate::backend::x11_opacity::{opacity_to_cardinal, X11OpacityController, X11OpacityInfo};
 use crate::backend::{BackendEvent, DesktopBackend, StorageBreakdown};
 use crate::models::{
     ActiveCall, BoardNoteItem, ChatAccent, ChatLabel, ChatMessage, CorePrefs, DesktopSettings,
     FoundUser, FriendRequest, GroupLinkInfo, GroupMember, HistorySyncStatus, MessageSearchHit,
     Person, PollDetail, ReminderItem, ScheduledMessageItem, SessionStatus, StickerInfo, ThemeMode,
-    ThreadRef, ThreadSummary,
+    ThreadRef, ThreadSummary, WindowOpacityMode,
 };
 use crate::utils::now_ms;
 use motion::{Enter, Motion};
@@ -530,6 +531,7 @@ pub enum Message {
     SetTintedBackground(bool),
     SetChatFontScale(f32),
     SetWindowOpacity(f32),
+    SetWindowOpacityMode(WindowOpacityMode),
     SetReducedMotion(bool),
     SetSoftwareRendering(bool),
     SetNotificationsEnabled(bool),
@@ -693,6 +695,10 @@ pub struct ZaloApp {
     pub system_dark: bool,
     pub system_accent_hex: Option<String>,
     pub system_gtk: crate::backend::gtk_settings::SystemGtkSettings,
+    pub x11_opacity_info: X11OpacityInfo,
+    x11_opacity_ctrl: Option<X11OpacityController>,
+    last_window_transparent: Option<bool>,
+    last_x11_opacity_cardinal: Option<Option<u32>>,
     pub window_width: f32,
     pub window_height: f32,
     /// The open window, or `None` while closed to the tray.
@@ -1000,6 +1006,10 @@ impl ZaloApp {
             system_dark: false,
             system_accent_hex,
             system_gtk: Default::default(),
+            x11_opacity_info: Default::default(),
+            x11_opacity_ctrl: None,
+            last_window_transparent: None,
+            last_x11_opacity_cardinal: None,
             window_width: 1180.0,
             window_height: 760.0,
             window: None,
@@ -1376,21 +1386,148 @@ impl ZaloApp {
     /// A downloaded picture ready for `img(ImageSource::Render(..))`, if it's in memory. A picture
     /// dropped to save memory returns `None` and is fetched again after this frame.
     pub fn image(&self, url: &str) -> Option<pictures::Picture> {
-        self.pictures.get(url)
+        let normalized = crate::backend::media_cache::normalize_media_url(url);
+        self.pictures.get(normalized.as_ref())
+    }
+
+    /// Like [`Self::image`], for profile avatars: if the URL is valid and hasn't been fetched
+    /// (and isn't currently inflight or failed), queues an on-demand fetch after this frame.
+    pub fn avatar_image(&self, url: &str) -> Option<pictures::Picture> {
+        let normalized = crate::backend::media_cache::normalize_media_url(url);
+        let key = normalized.as_ref();
+        if key.is_empty() || !(key.starts_with("http://") || key.starts_with("https://")) {
+            return None;
+        }
+        if let Some(pic) = self.pictures.get(key) {
+            return Some(pic);
+        }
+        if !self.hidden_to_tray
+            && !self.image_inflight.contains(key)
+            && !self.image_failed.contains(key)
+        {
+            self.pictures.request_missing(key);
+        }
+        None
+    }
+
+    /// Resolves the best-known avatar URL for a Zalo user ID across account, friends, DMs,
+    /// loaded group member lists, friend requests, and phone search results.
+    pub fn user_avatar_url(&self, user_id: &str) -> Option<&str> {
+        if user_id.is_empty() {
+            return None;
+        }
+        if self.status.own_id.as_deref() == Some(user_id) {
+            if let Some(url) = self.status.own_avatar.as_deref().filter(|u| !u.trim().is_empty()) {
+                return Some(url);
+            }
+        }
+        if let Some(url) = self
+            .friends
+            .iter()
+            .find(|f| f.id == user_id && !f.avatar.trim().is_empty())
+            .map(|f| f.avatar.as_str())
+        {
+            return Some(url);
+        }
+        if let Some(url) = self
+            .threads
+            .iter()
+            .find(|t| t.kind == "user" && t.id == user_id && !t.avatar.trim().is_empty())
+            .map(|t| t.avatar.as_str())
+        {
+            return Some(url);
+        }
+        if let Some(url) = self
+            .thread_info
+            .values()
+            .flat_map(|info| info.members.iter())
+            .find(|m| m.id == user_id && !m.avatar.trim().is_empty())
+            .map(|m| m.avatar.as_str())
+        {
+            return Some(url);
+        }
+        if let Some(url) = self
+            .friend_requests
+            .iter()
+            .chain(self.sent_requests.iter())
+            .find(|r| r.id == user_id && !r.avatar.trim().is_empty())
+            .map(|r| r.avatar.as_str())
+        {
+            return Some(url);
+        }
+        self.found_user
+            .as_ref()
+            .filter(|u| u.id == user_id && !u.avatar.trim().is_empty())
+            .map(|u| u.avatar.as_str())
+    }
+
+    /// Resolved & queued avatar [`pictures::Picture`] for a Zalo user ID.
+    pub fn user_avatar(&self, user_id: &str) -> Option<pictures::Picture> {
+        self.user_avatar_url(user_id).and_then(|u| self.avatar_image(u))
+    }
+
+    /// Resolves a sender's avatar by display name within a thread (used for group typing bubbles).
+    pub fn sender_avatar_by_name(&self, thread_key: &str, sender_name: &str) -> Option<pictures::Picture> {
+        if sender_name.trim().is_empty() {
+            return None;
+        }
+        if let Some(info) = self.thread_info.get(thread_key) {
+            if let Some(m) = info.members.iter().find(|m| m.name == sender_name) {
+                if !m.avatar.trim().is_empty() {
+                    return self.avatar_image(&m.avatar);
+                }
+                return self.user_avatar(&m.id);
+            }
+        }
+        if let Some(msgs) = self.messages_by_thread.get(thread_key) {
+            if let Some(m) = msgs
+                .iter()
+                .rev()
+                .find(|m| !m.is_self && m.from_name == sender_name && !m.from_id.is_empty())
+            {
+                return self.user_avatar(&m.from_id);
+            }
+        }
+        if let Some(f) = self
+            .friends
+            .iter()
+            .find(|f| f.name == sender_name && !f.avatar.trim().is_empty())
+        {
+            return self.avatar_image(&f.avatar);
+        }
+        None
     }
 
     /// Whether the picture was downloaded, even if it's been dropped from memory since. Use this,
     /// not `image()`, to choose a layout, so the layout doesn't change while it comes back.
     pub fn has_image(&self, url: &str) -> bool {
-        self.pictures.known(url)
+        let normalized = crate::backend::media_cache::normalize_media_url(url);
+        self.pictures.known(normalized.as_ref())
     }
 
     /// Width and height of a downloaded picture's source.
     pub fn image_size(&self, url: &str) -> Option<(u32, u32)> {
-        self.pictures.source_size(url)
+        let normalized = crate::backend::media_cache::normalize_media_url(url);
+        self.pictures.source_size(normalized.as_ref())
     }
 
-    /// Fetches the dropped pictures that drawing asked for (from the disk cache, normally).
+    /// Schedules a next-frame fetch for any dropped or on-demand pictures requested while drawing.
+    pub(crate) fn schedule_wanted_pictures_if_needed(
+        &self,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) {
+        if (self.pictures.has_dropped() || self.pictures.has_wanted())
+            && self.pictures.mark_wanted_scheduled()
+        {
+            let this = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = this.update(cx, |app, cx| app.fetch_wanted_pictures(cx));
+            });
+        }
+    }
+
+    /// Fetches the dropped or on-demand pictures that drawing asked for.
     fn fetch_wanted_pictures(&mut self, cx: &mut Context<Self>) {
         for url in self.pictures.take_wanted() {
             let side = self.pictures.dropped_max_side(&url).unwrap_or(pictures::MAX_SIDE);
@@ -1400,8 +1537,90 @@ impl ZaloApp {
         }
     }
 
+    /// Computes how the current `window_opacity` should be applied:
+    /// returns `(gpui_background_opacity, x11_compositor_cardinal, want_gpui_transparent_surface)`.
+    ///
+    /// On X11, if the window doesn't have a 32-bit ARGB visual (`depth != 32`) or the user picks
+    /// `WholeWindow`, GPUI's background palette stays at `1.0` opacity (so `#FAFAFA` never gets
+    /// blended over an opaque black clear surface into gray) and `_NET_WM_WINDOW_OPACITY` handles
+    /// translucency through the X11 compositor. When no X11 compositor is running, both stay opaque.
+    pub fn effective_opacity_routing(&self) -> (f32, Option<u32>, bool) {
+        let opacity = self.settings.appearance.window_opacity.clamp(0.40, 1.0);
+        if opacity >= 0.999 {
+            return (1.0, None, false);
+        }
+        if self.x11_opacity_info.is_x11 {
+            if !self.x11_opacity_info.compositor_active {
+                return (1.0, None, false);
+            }
+            if self.settings.appearance.window_opacity_mode == WindowOpacityMode::WholeWindow
+                || !self.x11_opacity_info.argb_visual
+            {
+                return (1.0, opacity_to_cardinal(opacity), false);
+            }
+            return (opacity, None, true);
+        }
+        (opacity, None, true)
+    }
+
+    /// Probes X11 window capabilities once per native window ID and synchronizes GPUI's
+    /// `set_background_appearance` + EWMH `_NET_WM_WINDOW_OPACITY`.
+    fn sync_window_transparency(&mut self, window: &Window) {
+        let x11_id = native_x11_window_id(window);
+        if let Some(id) = x11_id {
+            if self.x11_opacity_info.window_id != id {
+                if self.x11_opacity_ctrl.is_none() {
+                    self.x11_opacity_ctrl = X11OpacityController::connect();
+                }
+                if let Some(ref ctrl) = self.x11_opacity_ctrl {
+                    self.x11_opacity_info = ctrl.probe(id);
+                    tracing::debug!(
+                        window_id = id,
+                        depth = self.x11_opacity_info.depth,
+                        argb = self.x11_opacity_info.argb_visual,
+                        compositor = self.x11_opacity_info.compositor_active,
+                        "Probed X11 window transparency support"
+                    );
+                } else {
+                    self.x11_opacity_info = X11OpacityInfo {
+                        is_x11: true,
+                        window_id: id,
+                        depth: 0,
+                        argb_visual: false,
+                        compositor_active: false,
+                    };
+                }
+                self.last_window_transparent = None;
+                self.last_x11_opacity_cardinal = None;
+            }
+        } else if self.x11_opacity_info.is_x11 {
+            self.x11_opacity_info = Default::default();
+            self.last_window_transparent = None;
+            self.last_x11_opacity_cardinal = None;
+        }
+
+        let (_, x11_cardinal, want_transparent) = self.effective_opacity_routing();
+        if self.last_window_transparent != Some(want_transparent) {
+            self.last_window_transparent = Some(want_transparent);
+            window.set_background_appearance(if want_transparent {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
+        }
+        if let Some(id) = x11_id {
+            if self.last_x11_opacity_cardinal != Some(x11_cardinal) {
+                self.last_x11_opacity_cardinal = Some(x11_cardinal);
+                if let Some(ref ctrl) = self.x11_opacity_ctrl {
+                    ctrl.set_opacity(id, x11_cardinal);
+                }
+            }
+        }
+    }
+
     /// The palette for the open chat, with its per-chat accent applied.
     pub fn chat_palette(&self, base: &GtkPalette, thread_key: &str) -> GtkPalette {
+        let (bg_opacity, _, _) = self.effective_opacity_routing();
         match self.settings.chat_accents.get(thread_key).copied() {
             Some(acc) => base
                 .with_chat_accent(
@@ -1411,7 +1630,7 @@ impl ZaloApp {
                     Some(acc),
                 )
                 .apply_system_gtk(&self.system_gtk, &self.settings.appearance, Some(acc))
-                .with_window_opacity(self.settings.appearance.window_opacity),
+                .with_window_opacity(bg_opacity),
             None => *base,
         }
     }
@@ -1430,7 +1649,9 @@ impl ZaloApp {
         theme.shadow = false;
         let c = &mut theme.colors;
         c.foreground = p.on_surface.into();
-        c.background = p.surface.into();
+        // Keep `gpui_kit::Root`'s canvas transparent so `ZaloApp` paints a single background
+        // layer instead of stacking multiple translucent sheets over each other.
+        c.background = theme::Color::TRANSPARENT.into();
         c.muted = p.surface_container_high.into();
         c.muted_foreground = p.on_surface_variant.into();
         c.caret = p.primary.into();
@@ -1458,6 +1679,16 @@ fn native_window_handle(window: &Window) -> Option<isize> {
     // `Window::window_handle` is also an inherent GPUI method: call the trait's.
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// The window's X11 window ID when running on X11 (`None` on Wayland, Windows, or macOS).
+fn native_x11_window_id(window: &Window) -> Option<u32> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok().filter(|&id| id != 0),
         _ => None,
     }
 }
@@ -1588,16 +1819,9 @@ impl Render for ZaloApp {
         });
         self.inputs.apply_focus_requests(window, cx);
 
-        // ---- Pictures: stay within the memory budget, free the GPU textures of dropped pictures,
-        // and after this frame fetch again the dropped ones it drew.
+        // ---- Pictures: stay within the memory budget and free GPU textures of dropped pictures.
         self.pictures.enforce_budget();
         self.pictures.release_textures(window);
-        if self.pictures.has_dropped() {
-            let this = cx.weak_entity();
-            window.on_next_frame(move |_, cx| {
-                let _ = this.update(cx, |app, cx| app.fetch_wanted_pictures(cx));
-            });
-        }
 
         // ---- Windows Hello: prompts are parented to this window. Locked with Hello on, it is
         // offered by itself once per lock, when the window is in front.
@@ -1623,6 +1847,7 @@ impl Render for ZaloApp {
             window.set_window_title(&title);
             self.last_title = title;
         }
+        self.sync_window_transparency(window);
         let p = self.current_palette();
         self.sync_component_theme(&p, cx);
 
@@ -1667,12 +1892,11 @@ impl Render for ZaloApp {
             cx,
         );
 
-        div()
+        let root = div()
             .id("zalo-root")
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(p.background)
             .text_color(p.on_surface)
             .font(typography::root_font())
             .capture_key_down(cx.listener(|app, ev: &KeyDownEvent, _, cx| {
@@ -1697,7 +1921,9 @@ impl Render for ZaloApp {
                     app.dispatch(Message::FileDropped(path.clone()), cx);
                 }
             }))
-            .child(content)
+            .child(content);
+        self.schedule_wanted_pictures_if_needed(window, cx);
+        root
     }
 }
 
@@ -1755,7 +1981,6 @@ fn root_layers(
                 .inset_0()
                 .left(px((1.0 - t) * 96.0))
                 .opacity(t)
-                .bg(p.surface)
                 .child(settings::view_settings(app, p, window, cx)),
         );
     }
@@ -1867,7 +2092,6 @@ fn workspace(
                         .inset_0()
                         .left(px((1.0 - progress) * 120.0))
                         .opacity(progress.min(1.0))
-                        .bg(cp.chat.chat_bg)
                         .child(pane),
                 );
             }

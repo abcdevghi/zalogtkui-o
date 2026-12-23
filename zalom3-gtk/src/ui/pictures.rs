@@ -88,33 +88,60 @@ pub fn decode(bytes: &[u8], max_side: u32) -> Option<Decoded> {
 }
 
 fn decode_with(bytes: &[u8], max_side: u32, limits: AnimationLimits) -> Option<Decoded> {
-    let format = image::guess_format(bytes).ok()?;
-    let animated = match format {
-        ImageFormat::Gif => GifDecoder::new(Cursor::new(bytes))
-            .ok()
-            .and_then(|d| decode_animation(d.into_frames(), max_side, limits)),
-        ImageFormat::WebP => WebPDecoder::new(Cursor::new(bytes))
-            .ok()
-            .filter(|d| d.has_animation())
-            .and_then(|d| decode_animation(d.into_frames(), max_side, limits)),
-        _ => None,
-    };
-    animated.or_else(|| decode_still(bytes, format, max_side))
+    let trimmed = trim_leading_ascii_whitespace(bytes);
+    let data = if trimmed.is_empty() { bytes } else { trimmed };
+    if let Ok(format) = image::guess_format(data) {
+        let animated = match format {
+            ImageFormat::Gif => GifDecoder::new(Cursor::new(data))
+                .ok()
+                .and_then(|d| decode_animation(d.into_frames(), max_side, limits)),
+            ImageFormat::WebP => WebPDecoder::new(Cursor::new(data))
+                .ok()
+                .filter(|d| d.has_animation())
+                .and_then(|d| decode_animation(d.into_frames(), max_side, limits)),
+            _ => None,
+        };
+        if let Some(dec) = animated {
+            return Some(dec);
+        }
+        if let Some(dec) = decode_still(data, format, max_side) {
+            return Some(dec);
+        }
+    }
+    image::load_from_memory(data)
+        .ok()
+        .map(|img| finish_dynamic_image(img, max_side))
+}
+
+fn trim_leading_ascii_whitespace(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&b, rest)) = bytes.split_first() {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
 }
 
 fn decode_still(bytes: &[u8], format: ImageFormat, max_side: u32) -> Option<Decoded> {
     // Decode via `ImageReader::into_decoder` so EXIF orientation (e.g. phone portrait photos
     // stored sideways with Orientation 6/8) is respected instead of showing rotated/wrong-aspect.
-    let mut image = if let Ok(mut decoder) =
-        ImageReader::with_format(Cursor::new(bytes), format).into_decoder()
-    {
-        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-        let mut img = DynamicImage::from_decoder(decoder).ok()?;
-        img.apply_orientation(orientation);
-        img
-    } else {
-        image::load_from_memory_with_format(bytes, format).ok()?
-    };
+    let decoded = ImageReader::with_format(Cursor::new(bytes), format)
+        .into_decoder()
+        .ok()
+        .and_then(|mut decoder| {
+            let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+            let mut img = DynamicImage::from_decoder(decoder).ok()?;
+            img.apply_orientation(orientation);
+            Some(img)
+        })
+        .or_else(|| image::load_from_memory_with_format(bytes, format).ok())
+        .or_else(|| image::load_from_memory(bytes).ok())?;
+    Some(finish_dynamic_image(decoded, max_side))
+}
+
+fn finish_dynamic_image(mut image: DynamicImage, max_side: u32) -> Decoded {
     let source_size = (image.width(), image.height());
     let scaled = source_size.0.max(source_size.1) > max_side;
     if scaled {
@@ -122,7 +149,7 @@ fn decode_still(bytes: &[u8], format: ImageFormat, max_side: u32) -> Option<Deco
         image = image.thumbnail(max_side, max_side);
     }
     let buffer = to_bgra(image.into_rgba8());
-    Some(finish(vec![Frame::new(buffer)], source_size, max_side, scaled))
+    finish(vec![Frame::new(buffer)], source_size, max_side, scaled)
 }
 
 /// Scales `(src_w, src_h)` to fit completely inside `(max_w, max_h)` without cropping or
@@ -223,8 +250,10 @@ pub struct PictureStore {
     entries: HashMap<String, Entry>,
     bytes: usize,
     dropped: HashMap<String, Dropped>,
-    /// Dropped pictures asked for while drawing; fetched again after the frame.
+    /// Dropped or on-demand pictures asked for while drawing; fetched after the frame.
     wanted: RefCell<HashSet<String>>,
+    /// Coalesces multiple `on_next_frame` scheduling calls in the same frame/paint pass.
+    wanted_scheduled: Cell<bool>,
     /// Dropped pictures whose GPU textures haven't been freed yet (that needs the window).
     to_release: Vec<Picture>,
 }
@@ -241,6 +270,13 @@ impl PictureStore {
             self.wanted.borrow_mut().insert(url.to_string());
         }
         None
+    }
+
+    /// Requests an unseen picture (such as an avatar rendered on screen) to be fetched after this frame.
+    pub fn request_missing(&self, url: &str) {
+        if !url.is_empty() && !self.entries.contains_key(url) {
+            self.wanted.borrow_mut().insert(url.to_string());
+        }
     }
 
     /// Whether `url` was downloaded, even if it's been dropped from memory since.
@@ -284,9 +320,21 @@ impl PictureStore {
         }
     }
 
-    /// Dropped pictures asked for since the last call.
+    /// Pictures asked for since the last call.
     pub fn take_wanted(&self) -> Vec<String> {
+        self.wanted_scheduled.set(false);
         self.wanted.borrow_mut().drain().collect()
+    }
+
+    /// Whether any picture is queued to be fetched after this frame.
+    pub fn has_wanted(&self) -> bool {
+        !self.wanted.borrow().is_empty()
+    }
+
+    /// Marks the next-frame fetch callback as scheduled, returning `true` only once until
+    /// [`Self::take_wanted`] runs.
+    pub fn mark_wanted_scheduled(&self) -> bool {
+        !self.wanted_scheduled.replace(true)
     }
 
     /// Whether any picture was dropped (so drawing may ask for it again).
@@ -519,6 +567,29 @@ mod tests {
         assert!(store.get("never-downloaded").is_none());
         assert!(store.take_wanted().is_empty());
         assert!(!store.known("never-downloaded"));
+    }
+
+    #[test]
+    fn request_missing_marks_picture_wanted_once_per_schedule() {
+        let store = PictureStore::default();
+        store.request_missing("https://s120-ava-talk.zadn.vn/a.jpg");
+        assert!(store.has_wanted());
+        assert!(store.mark_wanted_scheduled());
+        assert!(!store.mark_wanted_scheduled());
+        assert_eq!(
+            store.take_wanted(),
+            vec!["https://s120-ava-talk.zadn.vn/a.jpg".to_string()]
+        );
+        assert!(!store.has_wanted());
+        assert!(store.mark_wanted_scheduled());
+    }
+
+    #[test]
+    fn decode_trims_leading_whitespace_before_image_header() {
+        let mut bytes = b"  \r\n".to_vec();
+        bytes.extend_from_slice(&png(16, 16));
+        let d = decode(&bytes, 720).expect("image with leading whitespace should decode");
+        assert_eq!(d.source_size, (16, 16));
     }
 
     #[test]

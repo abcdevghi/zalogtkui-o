@@ -1,5 +1,6 @@
 //! Bounded RAM + disk cache for remote avatars, stickers, thumbnails, and photos.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -88,9 +89,20 @@ impl MemoryCache {
     }
 }
 
-/// Validates that `url` is a well-formed `http://` or `https://` URL with a host.
-pub fn validate_media_url(raw_url: &str) -> Result<url::Url, String> {
+/// Normalizes a raw media URL (trims whitespace and expands protocol-relative `//...` to `https://...`).
+pub fn normalize_media_url(raw_url: &str) -> Cow<'_, str> {
     let trimmed = raw_url.trim();
+    if trimmed.starts_with("//") {
+        Cow::Owned(format!("https:{trimmed}"))
+    } else {
+        Cow::Borrowed(trimmed)
+    }
+}
+
+/// Validates that `url` is a well-formed `http://` or `https://` URL (or `//...` protocol-relative) with a host.
+pub fn validate_media_url(raw_url: &str) -> Result<url::Url, String> {
+    let normalized = normalize_media_url(raw_url);
+    let trimmed = normalized.as_ref();
     let parsed = url::Url::parse(trimmed)
         .map_err(|e| format!("Invalid media URL '{trimmed}': {e}"))?;
     match parsed.scheme() {
@@ -105,6 +117,28 @@ pub fn validate_media_url(raw_url: &str) -> Result<url::Url, String> {
         return Err("Media URL is missing a host".to_string());
     }
     Ok(parsed)
+}
+
+fn is_zalo_cdn_host(host: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    ["zadn.vn", "zdn.vn", "zalo.me", "zaloapp.com", "zalo.vn"]
+        .iter()
+        .any(|d| lower == *d || lower.ends_with(&format!(".{d}")))
+}
+
+fn response_is_html(resp: &reqwest::Response) -> bool {
+    let Some(ct) = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let lower = ct.to_ascii_lowercase();
+    lower.contains("text/html") || lower.contains("application/xhtml+xml")
 }
 
 /// Computes a deterministic SHA-256 hex key for a media URL.
@@ -173,7 +207,17 @@ pub struct MediaCache {
 
 impl MediaCache {
     pub fn new(cache_dir: PathBuf) -> Self {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static(
+                "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            ),
+        );
         let client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .default_headers(headers)
+            .redirect(reqwest::redirect::Policy::limited(10))
             .timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -249,7 +293,7 @@ impl MediaCache {
                     // Leader was dropped without a result (cancelled): retry cleanly.
                 }
                 FetchRole::Leader(tx, _guard) => {
-                    let res = self.fetch_uncoalesced(normalized, &key).await;
+                    let res = self.fetch_uncoalesced(&parsed, normalized, &key).await;
                     let _ = tx.send_replace(Some(res.clone()));
                     return res;
                 }
@@ -257,8 +301,31 @@ impl MediaCache {
         }
     }
 
+    /// Removes `url` from both RAM and disk caches (used to self-heal if corrupt bytes were cached).
+    pub async fn invalidate(&self, url: &str) {
+        let Ok(parsed) = validate_media_url(url) else {
+            return;
+        };
+        let key = cache_key_for_url(parsed.as_str());
+        if let Ok(mut mem) = self.memory.lock() {
+            if let Some(prev) = mem.entries.remove(&key) {
+                mem.total_bytes = mem.total_bytes.saturating_sub(prev.len());
+                if let Some(pos) = mem.order.iter().position(|k| k == &key) {
+                    mem.order.remove(pos);
+                }
+            }
+        }
+        let disk_path = self.disk_path_for_key(&key);
+        let _ = tokio::fs::remove_file(disk_path).await;
+    }
+
     /// Disk-then-network fetch for one key; only ever run by the coalescing leader.
-    async fn fetch_uncoalesced(&self, normalized: &str, key: &str) -> Result<Bytes, String> {
+    async fn fetch_uncoalesced(
+        &self,
+        parsed: &url::Url,
+        normalized: &str,
+        key: &str,
+    ) -> Result<Bytes, String> {
         let disk_path = self.disk_path_for_key(key);
         if let Ok(bytes) = tokio::fs::read(&disk_path).await {
             if !bytes.is_empty() {
@@ -270,16 +337,33 @@ impl MediaCache {
             }
         }
 
-        let resp = self
+        let mut resp = self
             .client
             .get(normalized)
             .send()
             .await
             .map_err(|e| format!("Failed to fetch media {normalized}: {e}"))?;
+        if matches!(resp.status().as_u16(), 401 | 403) && is_zalo_cdn_host(parsed.host_str()) {
+            if let Ok(retry) = self
+                .client
+                .get(normalized)
+                .header(reqwest::header::REFERER, "https://chat.zalo.me/")
+                .header(reqwest::header::ORIGIN, "https://chat.zalo.me")
+                .send()
+                .await
+            {
+                resp = retry;
+            }
+        }
         if !resp.status().is_success() {
             return Err(format!(
                 "Media request returned HTTP {} for {normalized}",
                 resp.status().as_u16()
+            ));
+        }
+        if response_is_html(&resp) {
+            return Err(format!(
+                "Media request returned HTML error page instead of media for {normalized}"
             ));
         }
         if let Some(len) = resp
@@ -509,6 +593,14 @@ mod tests {
     fn validates_http_and_https_urls_only() {
         assert!(validate_media_url("https://cdn.example.com/avatar.png").is_ok());
         assert!(validate_media_url("http://127.0.0.1:3000/img.jpg").is_ok());
+        assert_eq!(
+            validate_media_url(" //s120-ava-talk.zadn.vn/a.jpg ")
+                .unwrap()
+                .as_str(),
+            "https://s120-ava-talk.zadn.vn/a.jpg"
+        );
+        assert!(is_zalo_cdn_host(Some("s120-ava-talk.zadn.vn")));
+        assert!(!is_zalo_cdn_host(Some("example.com")));
         assert!(validate_media_url("file:///etc/passwd").is_err());
         assert!(validate_media_url("javascript:alert(1)").is_err());
         assert!(validate_media_url("not-a-url").is_err());
@@ -533,6 +625,12 @@ mod tests {
         fs::remove_file(dir.join(format!("{key}.bin"))).unwrap();
         let got2 = cache.fetch_bytes(url).await.unwrap();
         assert_eq!(got2.as_ref(), expected.as_slice());
+
+        // Invalidate removes both RAM & disk entries.
+        atomic_write_bytes(&dir.join(format!("{key}.bin")), &expected).unwrap();
+        cache.invalidate(url).await;
+        assert!(!dir.join(format!("{key}.bin")).exists());
+        assert!(!cache.memory.lock().unwrap().entries.contains_key(&key));
 
         cache.clear().unwrap();
         let _ = fs::remove_dir_all(&dir);
