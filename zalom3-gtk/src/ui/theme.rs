@@ -770,25 +770,58 @@ impl GtkPalette {
         self
     }
 
-    /// Applies background-only window transparency (`0.40..=1.0`).
+    /// What a fill keeps of itself once the window is fully see-through (borrowed from Sonora).
+    pub const SURFACE_FLOOR: f32 = 0.20;
+    pub const HEADER_FLOOR: f32 = 0.15;
+    pub const EDGE_FLOOR: f32 = 0.20;
+    pub const SURFACE_WEIGHT: f32 = 0.68;
+    pub const HEADER_WEIGHT: f32 = 0.50;
+    pub const CLEAR_RAMP: f32 = 0.10;
+
+    /// How far the cuts have set in on a window that keeps `opacity` of itself (from Sonora).
+    pub fn clearing(opacity: f32) -> f32 {
+        ((1.0 - opacity) / Self::CLEAR_RAMP).clamp(0.0, 1.0)
+    }
+
+    /// Thins one fill for a window that keeps `opacity` of itself, leaving `floor` of the fill
+    /// behind when the window keeps nothing (from Sonora's `veil`).
+    pub fn veil(color: Color, opacity: f32, floor: f32) -> Color {
+        Color {
+            a: color.a * (opacity + (1.0 - opacity) * floor),
+            ..color
+        }
+    }
+
+    /// Applies background-only window transparency (`0.40..=1.0`) using Sonora's layered veiling.
     ///
-    /// Follows a layered surface hierarchy: base window/pane backdrops take `opacity`, chrome
-    /// bars (`surface_container`) use a slightly denser translucent veil, inner cards sitting on top
-    /// of a pane backdrop use a crisper high-alpha fill so stacked layers never mud together, and
-    /// text, icons, avatars, message bubbles, and floating popovers remain opaque.
+    /// Base window & pane backgrounds take `veil(c, opacity, 0.0)` so at full clearing the desktop
+    /// shines through without any muddy tint. Headers, cards, and borders use Sonora's weighted
+    /// floors so inner controls stay legible and never collapse into muddy gray.
     pub fn with_window_opacity(mut self, opacity: f32) -> Self {
         if opacity >= 0.999 {
             return self;
         }
         let a = opacity.clamp(0.40, 1.0);
-        let bar_a = (a + (1.0 - a) * 0.48).min(0.96);
-        let card_a = (a + (1.0 - a) * 0.65).min(0.97);
-        self.background = self.background.alpha(a);
-        self.surface = self.surface.alpha(a);
-        self.surface_container_lowest = self.surface_container_lowest.alpha(card_a);
-        self.surface_container_low = self.surface_container_low.alpha(card_a);
-        self.surface_container = self.surface_container.alpha(bar_a);
-        self.chat.chat_bg = self.chat.chat_bg.alpha(a);
+        let clear = Self::clearing(a);
+        let weight = |full: f32| 1.0 - (1.0 - full) * clear;
+
+        // Base desktop see-through backdrops (0 floor at full clearing, exactly like Sonora)
+        self.background = Self::veil(self.background, a, 0.0);
+        self.surface = Self::veil(self.surface, a, 0.0);
+        self.chat.chat_bg = Self::veil(self.chat.chat_bg, a, 0.0);
+
+        // Header bars & chrome
+        let bar_veil = Self::veil(self.surface_container, a, Self::HEADER_FLOOR);
+        self.surface_container = bar_veil.alpha((bar_veil.a * weight(Self::HEADER_WEIGHT)).clamp(0.0, 1.0));
+
+        // Inner cards & boxed preference rows sitting over a pane backdrop
+        let card_veil = Self::veil(self.surface_container_low, a, Self::SURFACE_FLOOR);
+        let card_a = (card_veil.a * weight(Self::SURFACE_WEIGHT)).clamp(0.0, 1.0);
+        self.surface_container_low = card_veil.alpha(card_a);
+        self.surface_container_lowest = Self::veil(self.surface_container_lowest, a, Self::SURFACE_FLOOR).alpha(card_a);
+
+        // Subtle border cut
+        self.outline_variant = Self::veil(self.outline_variant, a, Self::EDGE_FLOOR);
         self
     }
 

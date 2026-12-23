@@ -143,6 +143,10 @@ fn run_gpui_with_daemon(root_dir: PathBuf, lock: DaemonLock) {
         .with_quit_mode(gpui_kit::QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
+            gpui_kit::component::Theme::update(cx, |theme| {
+                theme.colors.background = ui::theme::Color::TRANSPARENT.into();
+                theme.tokens.background = ui::theme::Color::TRANSPARENT.to_hsla().into();
+            });
             ui::launch_with_daemon(cx, root_dir, lock);
         });
 }
@@ -175,6 +179,11 @@ fn run_gpui_single_process(start_minimized: bool) {
         .with_quit_mode(gpui_kit::QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
+            gpui_kit::component::Theme::update(cx, |theme| {
+                theme.colors.background = ui::theme::Color::TRANSPARENT.into();
+                theme.tokens.background = ui::theme::Color::TRANSPARENT.to_hsla().into();
+            });
             ui::launch_with_options(cx, start_minimized);
         });
 }
+

@@ -43,6 +43,8 @@ mod imp {
         opacity_atom: Atom,
         blur_atom: Atom,
         cm_atom: Atom,
+        cm_owner_atom: Atom,
+        wm_check_atom: Atom,
     }
 
     impl X11OpacityController {
@@ -67,12 +69,26 @@ mod imp {
                 .reply()
                 .ok()?
                 .atom;
+            let cm_owner_atom = conn
+                .intern_atom(false, b"_NET_WM_CM_OWNER")
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| r.atom)
+                .unwrap_or(x11rb::NONE);
+            let wm_check_atom = conn
+                .intern_atom(false, b"_NET_SUPPORTING_WM_CHECK")
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| r.atom)
+                .unwrap_or(x11rb::NONE);
             Some(Self {
                 conn,
                 screen_num,
                 opacity_atom,
                 blur_atom,
                 cm_atom,
+                cm_owner_atom,
+                wm_check_atom,
             })
         }
 
@@ -84,13 +100,54 @@ mod imp {
                 .and_then(|c| c.reply().ok())
                 .map(|g| g.depth)
                 .unwrap_or(0);
-            let compositor_active = self
+
+            let root = self
+                .conn
+                .setup()
+                .roots
+                .get(self.screen_num)
+                .map(|s| s.root)
+                .unwrap_or(0);
+
+            // Method 1: Check _NET_WM_CM_S{screen_num} and _NET_WM_CM_S{root} selection owner
+            let method1 = self
                 .conn
                 .get_selection_owner(self.cm_atom)
                 .ok()
                 .and_then(|c| c.reply().ok())
-                .is_some_and(|r| r.owner != x11rb::NONE);
-            let _ = self.screen_num;
+                .is_some_and(|r| r.owner != x11rb::NONE)
+                || (root != 0 && {
+                    let root_cm_name = format!("_NET_WM_CM_S{root}");
+                    self.conn
+                        .intern_atom(false, root_cm_name.as_bytes())
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .and_then(|r| self.conn.get_selection_owner(r.atom).ok())
+                        .and_then(|c| c.reply().ok())
+                        .is_some_and(|r| r.owner != x11rb::NONE)
+                });
+
+            // Method 2: Check _NET_WM_CM_OWNER property on root window
+            let method2 = root != 0
+                && self.cm_owner_atom != x11rb::NONE
+                && self
+                    .conn
+                    .get_property(false, root, self.cm_owner_atom, AtomEnum::WINDOW, 0, 1)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .is_some_and(|r| r.value_len > 0);
+
+            // Method 3: Check _NET_SUPPORTING_WM_CHECK property on root window
+            let method3 = root != 0
+                && self.wm_check_atom != x11rb::NONE
+                && self
+                    .conn
+                    .get_property(false, root, self.wm_check_atom, AtomEnum::WINDOW, 0, 1)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .is_some_and(|r| r.value_len > 0);
+
+            let compositor_active = method1 || method2 || method3;
             X11OpacityInfo {
                 is_x11: true,
                 window_id,

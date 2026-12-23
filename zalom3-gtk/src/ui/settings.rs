@@ -625,17 +625,15 @@ fn view_appearance_page(
         Item::Body({
             let x11 = app.x11_opacity_info;
             let opacity_sub: &'static str = if x11.is_x11 {
-                if !x11.compositor_active {
-                    "No X11 compositor detected (e.g. picom, KWin, xfwm4) — transparency unavailable"
-                } else if !x11.argb_visual {
-                    "24-bit X11 visual — using compositor whole-window opacity"
-                } else if ap.window_opacity_mode == WindowOpacityMode::WholeWindow {
+                if ap.window_opacity_mode == WindowOpacityMode::WholeWindow {
                     "Using X11 compositor opacity across the whole window"
+                } else if !x11.argb_visual && x11.depth != 0 {
+                    "24-bit X11 visual — falling back to compositor whole-window opacity"
                 } else {
-                    "Background only — switch to Whole window if your GPU driver grays it out"
+                    "Background only (Sonora-style) — text and bubbles stay sharp and opaque"
                 }
             } else {
-                "Background only — text, bubbles, and icons stay opaque (needs a compositor)"
+                "Background only (Sonora-style) — text, bubbles, and icons stay opaque"
             };
             let mut block = body(12.0)
                 .child(
@@ -655,7 +653,7 @@ fn view_appearance_page(
                     |v| Message::SetWindowOpacity((v * 20.0).round() / 20.0),
                     cx,
                 ));
-            if x11.is_x11 && x11.compositor_active && x11.argb_visual {
+            if x11.is_x11 {
                 block = block.child(connected_button_group(
                     "settings-window-opacity-mode",
                     vec![

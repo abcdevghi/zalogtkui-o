@@ -53,6 +53,21 @@ use motion::{Enter, Motion};
 pub use runtime::{Effect, InputOptions, Inputs, Modifiers, Task};
 use theme::{hex, GtkPalette};
 
+/// Whether compositor opacity is active on the host OS (borrowed from Sonora).
+pub const COMPOSITOR_OPACITY: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+const SYSTEM_FILLS: bool = cfg!(target_os = "windows");
+
+/// Resolves window background appearance matching Sonora's exact compositor backdrop logic.
+pub fn backdrop(blur_window: bool, transparent: bool) -> WindowBackgroundAppearance {
+    match blur_window && (transparent || COMPOSITOR_OPACITY) {
+        true => WindowBackgroundAppearance::Blurred,
+        false => match SYSTEM_FILLS && !transparent {
+            true => WindowBackgroundAppearance::Opaque,
+            false => WindowBackgroundAppearance::Transparent,
+        },
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadFilter {
     All,
@@ -698,7 +713,7 @@ pub struct ZaloApp {
     pub system_gtk: crate::backend::gtk_settings::SystemGtkSettings,
     pub x11_opacity_info: X11OpacityInfo,
     x11_opacity_ctrl: Option<X11OpacityController>,
-    last_window_transparent: Option<bool>,
+    last_window_appearance: Option<WindowBackgroundAppearance>,
     last_x11_opacity_cardinal: Option<Option<u32>>,
     last_x11_blur: Option<bool>,
     pub window_width: f32,
@@ -1010,7 +1025,7 @@ impl ZaloApp {
             system_gtk: Default::default(),
             x11_opacity_info: Default::default(),
             x11_opacity_ctrl: None,
-            last_window_transparent: None,
+            last_window_appearance: None,
             last_x11_opacity_cardinal: None,
             last_x11_blur: None,
             window_width: 1180.0,
@@ -1568,21 +1583,18 @@ impl ZaloApp {
     /// Computes how the current `window_opacity` should be applied:
     /// returns `(gpui_background_opacity, x11_compositor_cardinal, want_gpui_transparent_surface)`.
     ///
-    /// On X11, if the window doesn't have a 32-bit ARGB visual (`depth != 32`) or the user picks
-    /// `WholeWindow`, GPUI's background palette stays at `1.0` opacity (so `#FAFAFA` never gets
-    /// blended over an opaque black clear surface into gray) and `_NET_WM_WINDOW_OPACITY` handles
-    /// translucency through the X11 compositor. When no X11 compositor is running, both stay opaque.
+    /// On X11, if the user picks `WholeWindow` or the window doesn't have a 32-bit ARGB visual,
+    /// GPUI's background palette stays at `1.0` opacity and `_NET_WM_WINDOW_OPACITY` handles
+    /// translucency through the X11 compositor. In `BackgroundOnly` mode, the window surface is
+    /// set to transparent while Sonora's veiling cuts the background layers.
     pub fn effective_opacity_routing(&self) -> (f32, Option<u32>, bool) {
         let opacity = self.settings.appearance.window_opacity.clamp(0.40, 1.0);
         if opacity >= 0.999 {
             return (1.0, None, false);
         }
         if self.x11_opacity_info.is_x11 {
-            if !self.x11_opacity_info.compositor_active {
-                return (1.0, None, false);
-            }
             if self.settings.appearance.window_opacity_mode == WindowOpacityMode::WholeWindow
-                || !self.x11_opacity_info.argb_visual
+                || (!self.x11_opacity_info.argb_visual && self.x11_opacity_info.depth != 0)
             {
                 return (1.0, opacity_to_cardinal(opacity), false);
             }
@@ -1618,30 +1630,23 @@ impl ZaloApp {
                         compositor_active: false,
                     };
                 }
-                self.last_window_transparent = None;
+                self.last_window_appearance = None;
                 self.last_x11_opacity_cardinal = None;
                 self.last_x11_blur = None;
             }
         } else if self.x11_opacity_info.is_x11 {
             self.x11_opacity_info = Default::default();
-            self.last_window_transparent = None;
+            self.last_window_appearance = None;
             self.last_x11_opacity_cardinal = None;
             self.last_x11_blur = None;
         }
 
         let (_, x11_cardinal, want_transparent) = self.effective_opacity_routing();
-        let want_blur = self.x11_opacity_info.is_x11
-            && self.x11_opacity_info.compositor_active
-            && self.settings.appearance.window_blur;
-        let effective_transparent =
-            want_transparent || (want_blur && self.x11_opacity_info.argb_visual);
-        if self.last_window_transparent != Some(effective_transparent) {
-            self.last_window_transparent = Some(effective_transparent);
-            window.set_background_appearance(if effective_transparent {
-                WindowBackgroundAppearance::Transparent
-            } else {
-                WindowBackgroundAppearance::Opaque
-            });
+        let want_blur = self.settings.appearance.window_blur;
+        let expected_appearance = backdrop(want_blur, want_transparent);
+        if self.last_window_appearance != Some(expected_appearance) {
+            self.last_window_appearance = Some(expected_appearance);
+            window.set_background_appearance(expected_appearance);
         }
         if let Some(id) = x11_id {
             if self.last_x11_opacity_cardinal != Some(x11_cardinal) {
@@ -1683,34 +1688,36 @@ impl ZaloApp {
             return;
         }
         self.last_theme_palette = Some(*p);
-        let theme = gpui_kit::component::Theme::global_mut(cx);
-        theme.font_family = typography::ui_font();
-        theme.font_size = px(typography::base_font_size());
-        theme.focus_ring = false;
-        theme.shadow = false;
-        let c = &mut theme.colors;
-        c.foreground = p.on_surface.into();
-        // Keep `gpui_kit::Root`'s canvas transparent so `ZaloApp` paints a single background
-        // layer instead of stacking multiple translucent sheets over each other.
-        c.background = theme::Color::TRANSPARENT.into();
-        c.muted = p.surface_container_high.into();
-        c.muted_foreground = p.on_surface_variant.into();
-        c.caret = p.primary.into();
-        c.selection = p.primary.alpha(0.28).into();
-        c.border = p.outline_variant.into();
-        c.input = p.outline.into();
-        c.ring = p.primary.into();
-        c.primary = p.primary.into();
-        c.primary_foreground = p.on_primary.into();
-        c.popover = p.surface_container.into();
-        c.popover_foreground = p.on_surface.into();
-        c.accent = p.secondary_container.into();
-        c.accent_foreground = p.on_secondary_container.into();
-        c.scrollbar = theme::Color::TRANSPARENT.into();
-        c.scrollbar_thumb = p.on_surface_variant.alpha(0.35).into();
-        c.scrollbar_thumb_hover = p.on_surface_variant.alpha(0.55).into();
-        c.link = p.primary.into();
-        c.overlay = theme::SCRIM.into();
+        gpui_kit::component::Theme::update(cx, |theme| {
+            theme.font_family = typography::ui_font();
+            theme.font_size = px(typography::base_font_size());
+            theme.focus_ring = false;
+            theme.shadow = false;
+            let c = &mut theme.colors;
+            c.foreground = p.on_surface.into();
+            // Keep `gpui_kit::Root` and `WindowState` canvas transparent so `ZaloApp` paints
+            // directly over the desktop surface without stacking an opaque white/gray sheet underneath.
+            c.background = theme::Color::TRANSPARENT.into();
+            theme.tokens.background = theme::Color::TRANSPARENT.to_hsla().into();
+            c.muted = p.surface_container_high.into();
+            c.muted_foreground = p.on_surface_variant.into();
+            c.caret = p.primary.into();
+            c.selection = p.primary.alpha(0.28).into();
+            c.border = p.outline_variant.into();
+            c.input = p.outline.into();
+            c.ring = p.primary.into();
+            c.primary = p.primary.into();
+            c.primary_foreground = p.on_primary.into();
+            c.popover = p.surface_container.into();
+            c.popover_foreground = p.on_surface.into();
+            c.accent = p.secondary_container.into();
+            c.accent_foreground = p.on_secondary_container.into();
+            c.scrollbar = theme::Color::TRANSPARENT.into();
+            c.scrollbar_thumb = p.on_surface_variant.alpha(0.35).into();
+            c.scrollbar_thumb_hover = p.on_surface_variant.alpha(0.55).into();
+            c.link = p.primary.into();
+            c.overlay = theme::SCRIM.into();
+        });
     }
 }
 
@@ -1750,16 +1757,21 @@ fn apply_motion_preference(reduced: bool, cx: &mut App) {
 pub fn open_main_window(app: Entity<ZaloApp>, cx: &mut App) {
     let (w, h) = demo::window_size().unwrap_or((1180.0, 760.0));
     let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    let (initial_blur, initial_transparent) = {
+        let a = app.read(cx);
+        (a.settings.appearance.window_blur, a.settings.appearance.window_opacity < 0.999)
+    };
+    let initial_bg = backdrop(initial_blur, initial_transparent);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(420.0), px(520.0))),
         titlebar: Some(TitlebarOptions {
             title: Some("Zalỏ".into()),
+            appears_transparent: true,
             ..Default::default()
         }),
-        // Allows background-only translucency when `appearance.window_opacity < 1.0` (stays
-        // fully opaque at 1.0 or when no compositor is running).
-        window_background: WindowBackgroundAppearance::Transparent,
+        // Allows background-only translucency matching Sonora's exact window background appearance.
+        window_background: initial_bg,
         // Matches packaging/linux/zalom3ui.desktop so GNOME/KDE pair the window with its launcher.
         app_id: Some(if cfg!(target_os = "linux") { "zalom3ui" } else { "com.zalom3ui.windows" }.into()),
         ..Default::default()
