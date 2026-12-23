@@ -125,30 +125,38 @@ pub fn format_clock(ts_ms: i64) -> String {
     format!("{h:02}:{m:02}")
 }
 
+/// UTC offset (seconds, east positive) of the OS local timezone at `epoch_secs`.
+fn local_offset_secs(epoch_secs: i64) -> i32 {
+    crate::backend::events::os_utc_offset_secs(epoch_secs)
+}
+
+/// Local calendar day index (days since 1970-01-01 in local time) for an epoch-ms timestamp.
+fn local_day(ts_ms: i64) -> i64 {
+    let secs = ts_ms.div_euclid(1000);
+    (secs + i64::from(local_offset_secs(secs))).div_euclid(86_400)
+}
+
 /// Compact thread-list timestamp (`HH:MM`, `Yesterday`, or `DD/MM`).
 pub fn format_thread_time(ts_ms: i64, now: i64) -> String {
     if ts_ms <= 0 {
         return String::new();
     }
-    let day_ms = 86_400_000i64;
-    let d_msg = ts_ms.div_euclid(day_ms);
-    let d_now = now.div_euclid(day_ms);
+    let d_msg = local_day(ts_ms);
+    let d_now = local_day(now);
     if d_msg == d_now {
         format_clock(ts_ms)
     } else if d_msg + 1 == d_now {
         "Yesterday".to_string()
     } else {
-        let secs = ts_ms.div_euclid(1000);
-        let (_, month, day) = civil_from_days(secs.div_euclid(86_400));
+        let (_, month, day) = civil_from_days(d_msg);
         format!("{day:02}/{month:02}")
     }
 }
 
 /// Format a day divider label (`Today`, `Yesterday`, or `DD/MM/YYYY`).
 pub fn format_day_divider(ts_ms: i64, now: i64) -> String {
-    let day_ms = 86_400_000i64;
-    let d_msg = ts_ms.div_euclid(day_ms);
-    let d_now = now.div_euclid(day_ms);
+    let d_msg = local_day(ts_ms);
+    let d_now = local_day(now);
     if d_msg == d_now {
         "Today".to_string()
     } else if d_msg + 1 == d_now {
@@ -186,9 +194,10 @@ pub fn format_duration_secs(total_secs: u64) -> String {
     }
 }
 
-/// Convert epoch seconds to local (hour, minute) using `localtime_r` on Unix, or UTC fallback.
+/// Convert epoch seconds to local (hour, minute) using the OS timezone.
 fn local_hm(epoch_secs: i64) -> (u32, u32) {
-    let sod = epoch_secs.rem_euclid(86_400) as u32;
+    let local = epoch_secs + i64::from(local_offset_secs(epoch_secs));
+    let sod = local.rem_euclid(86_400) as u32;
     (sod / 3600, (sod % 3600) / 60)
 }
 
@@ -217,7 +226,6 @@ pub struct BubbleGroupFlags {
 
 /// Computes `first_of_run`, `last_of_run`, and `show_day_divider` for every message in chronological order.
 pub fn compute_bubble_grouping(messages: &[ChatMessage]) -> Vec<BubbleGroupFlags> {
-    let day_ms = 86_400_000i64;
     let n = messages.len();
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -225,8 +233,8 @@ pub fn compute_bubble_grouping(messages: &[ChatMessage]) -> Vec<BubbleGroupFlags
         let prev = if i > 0 { Some(&messages[i - 1]) } else { None };
         let next = if i + 1 < n { Some(&messages[i + 1]) } else { None };
 
-        let cur_day = cur.ts.div_euclid(day_ms);
-        let show_day_divider = prev.map_or(true, |p| p.ts.div_euclid(day_ms) != cur_day);
+        let cur_day = local_day(cur.ts);
+        let show_day_divider = prev.map_or(true, |p| local_day(p.ts) != cur_day);
 
         let same_as_prev = prev.is_some_and(|p| {
             !show_day_divider
@@ -236,7 +244,7 @@ pub fn compute_bubble_grouping(messages: &[ChatMessage]) -> Vec<BubbleGroupFlags
         });
 
         let same_as_next = next.is_some_and(|nx| {
-            nx.ts.div_euclid(day_ms) == cur_day
+            local_day(nx.ts) == cur_day
                 && nx.is_self == cur.is_self
                 && nx.from_id == cur.from_id
                 && (nx.ts - cur.ts).abs() <= GROUP_GAP_MS
