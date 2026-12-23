@@ -770,6 +770,24 @@ impl GtkPalette {
         self
     }
 
+    /// Applies background-only window transparency (`0.40..=1.0`).
+    ///
+    /// Text, icons, avatars, message bubbles, borders, and floating popovers/menus remain opaque;
+    /// only the window, sidebar, header bar, card, and chat background layers become translucent.
+    pub fn with_window_opacity(mut self, opacity: f32) -> Self {
+        if opacity >= 0.999 {
+            return self;
+        }
+        let a = opacity.clamp(0.40, 1.0);
+        self.background = self.background.alpha(a);
+        self.surface = self.surface.alpha(a);
+        self.surface_container_lowest = self.surface_container_lowest.alpha(a);
+        self.surface_container_low = self.surface_container_low.alpha(a);
+        self.surface_container = self.surface_container.alpha(a);
+        self.chat.chat_bg = self.chat.chat_bg.alpha(a);
+        self
+    }
+
     /// Returns a copy of this palette with per-chat accent override applied for the chat pane.
     pub fn with_chat_accent(
         &self,
@@ -965,5 +983,18 @@ mod tests {
         assert_eq!(bubble.top_left, 12.0);
         assert_eq!(bubble.top_right, 4.0);
         assert_eq!(bubble.bottom_right, 4.0);
+    }
+
+    #[test]
+    fn window_opacity_only_affects_backgrounds() {
+        let base = GtkPalette::from_settings(&AppearanceSettings::default(), true, None, None);
+        let t = base.with_window_opacity(0.65);
+        assert!((t.background.a - 0.65).abs() < 0.001);
+        assert!((t.chat.chat_bg.a - 0.65).abs() < 0.001);
+        assert!((t.surface_container.a - 0.65).abs() < 0.001);
+        assert_eq!(t.on_surface.a, 1.0);
+        assert_eq!(t.chat.on_incoming.a, 1.0);
+        assert_eq!(t.chat.incoming.a, 1.0);
+        assert_eq!(t.surface_container_high.a, 1.0);
     }
 }

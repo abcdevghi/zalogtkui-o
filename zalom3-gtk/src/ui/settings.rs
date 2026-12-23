@@ -477,12 +477,12 @@ fn view_appearance_page(
     let badge = ty::label_medium(badge_label).text_color(p.primary);
     let bubble = || div().px(px(12.0)).py(px(8.0)).rounded(px(12.0)).max_w_full();
     let in_bubble = fade(
-        bubble().child(ty::body_medium("Following your system GTK theme ✨").text_color(p.chat.on_incoming)),
+        bubble().child(ty::chat_body_medium("Following your system GTK theme ✨").text_color(p.chat.on_incoming)),
         1,
         "preview-in",
     );
     let out_bubble = fade(
-        bubble().child(ty::body_medium("Ctrl+K search · Ctrl+, settings · Ctrl+Q quit").text_color(p.chat.on_outgoing)),
+        bubble().child(ty::chat_body_medium("Ctrl+K search · Ctrl+, settings · Ctrl+Q quit").text_color(p.chat.on_outgoing)),
         2,
         "preview-out",
     );
@@ -599,6 +599,53 @@ fn view_appearance_page(
             "Subtle tint of your accent color behind messages",
             ap.tinted_background,
             Message::SetTintedBackground,
+        ),
+        Item::Body(
+            body(12.0)
+                .child(
+                    row()
+                        .w_full()
+                        .child(ty::body_large("Chat font scale").text_color(p.on_surface))
+                        .child(spacer())
+                        .child(
+                            ty::label_large(format!("{}%", (ap.chat_font_scale.clamp(0.75, 1.60) * 100.0).round() as u32))
+                                .text_color(p.primary),
+                        ),
+                )
+                .child(gtk_slider(
+                    "settings-chat-font-scale",
+                    ap.chat_font_scale.clamp(0.75, 1.60),
+                    0.75..=1.60,
+                    p,
+                    |v| Message::SetChatFontScale((v * 20.0).round() / 20.0),
+                    cx,
+                ))
+                .into_any_element(),
+        ),
+        Item::Body(
+            body(12.0)
+                .child(
+                    row()
+                        .w_full()
+                        .child(label(
+                            "Window background opacity",
+                            "Background only — text, bubbles, and icons stay opaque (needs a compositor)",
+                            p,
+                        ))
+                        .child(
+                            ty::label_large(format!("{}%", (ap.window_opacity.clamp(0.40, 1.0) * 100.0).round() as u32))
+                                .text_color(p.primary),
+                        ),
+                )
+                .child(gtk_slider(
+                    "settings-window-opacity",
+                    ap.window_opacity.clamp(0.40, 1.0),
+                    0.40..=1.0,
+                    p,
+                    |v| Message::SetWindowOpacity((v * 20.0).round() / 20.0),
+                    cx,
+                ))
+                .into_any_element(),
         ),
         toggle(
             "reduced",

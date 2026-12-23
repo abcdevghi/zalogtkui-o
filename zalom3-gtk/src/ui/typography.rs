@@ -31,6 +31,19 @@ pub fn font_fallbacks() -> Option<FontFallbacks> {
 thread_local! {
     static SYSTEM_FONT_FAMILY: RefCell<Option<SharedString>> = const { RefCell::new(None) };
     static SYSTEM_FONT_SIZE_PX: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    static CHAT_FONT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Applies the user's chat message font scale multiplier (`0.75..=1.60`).
+pub fn set_chat_font_scale(scale: f32) {
+    CHAT_FONT_SCALE.with(|cell| {
+        cell.set(scale.clamp(0.75, 1.60));
+    });
+}
+
+/// Active chat message font scale multiplier (defaults to `1.0`).
+pub fn chat_font_scale() -> f32 {
+    CHAT_FONT_SCALE.with(|cell| cell.get())
 }
 
 /// Applies the user's system GTK font family and base pixel size (at 96 DPI).
@@ -304,6 +317,11 @@ pub fn text_px(size: f32) -> gpui_kit::Pixels {
     px(snap_size(scaled, scale))
 }
 
+/// Font size scaled by both the system GTK base size and the user's chat font scale.
+pub fn chat_text_px(size: f32) -> gpui_kit::Pixels {
+    text_px(size * chat_font_scale())
+}
+
 /// A text container using the Libadwaita type scale with logical pixel size and line height.
 pub fn styled(s: impl Into<SharedString>, size: f32, weight: FontWeight, line_height: f32) -> Div {
     div()
@@ -311,6 +329,30 @@ pub fn styled(s: impl Into<SharedString>, size: f32, weight: FontWeight, line_he
         .text_size(text_px(size))
         .line_height(text_px(line_height))
         .child(s.into())
+}
+
+/// A chat message text container scaled by the user's chat font scale setting.
+pub fn chat_styled(
+    s: impl Into<SharedString>,
+    size: f32,
+    weight: FontWeight,
+    line_height: f32,
+) -> Div {
+    div()
+        .font(styled_font(weight))
+        .text_size(chat_text_px(size))
+        .line_height(chat_text_px(line_height))
+        .child(s.into())
+}
+
+/// Chat body text (14 / 20 base, scaled by `chat_font_scale`).
+pub fn chat_body_large(s: impl Into<SharedString>) -> Div {
+    chat_styled(s, 14.0, REGULAR, 20.0)
+}
+
+/// Chat supporting text such as quoted replies and translations (13 / 18 base, scaled).
+pub fn chat_body_medium(s: impl Into<SharedString>) -> Div {
+    chat_styled(s, 13.0, REGULAR, 18.0)
 }
 
 /// Plain body text at an arbitrary size (line height 1.38x).

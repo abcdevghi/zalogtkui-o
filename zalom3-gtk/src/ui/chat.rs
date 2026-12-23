@@ -1528,7 +1528,7 @@ fn highlighted_body_text(
     let mut links = extract_http_urls(body);
 
     if search_ranges.is_empty() && mention_ranges.is_empty() && links.is_empty() {
-        return ty::body_large(soft_wrap_long_tokens(body, 22))
+        return ty::chat_body_large(soft_wrap_long_tokens(body, 22))
             .w_full()
             .min_w(px(0.0))
             .text_color(base_color)
@@ -1645,8 +1645,8 @@ fn highlighted_body_text(
         .w_full()
         .min_w(px(0.0))
         .font(ty::root_font())
-        .text_size(ty::text_px(15.5))
-        .line_height(ty::text_px(22.0))
+        .text_size(ty::chat_text_px(15.5))
+        .line_height(ty::chat_text_px(22.0))
         .text_color(base_color)
         .child(text)
         .into_any_element()
@@ -2119,7 +2119,7 @@ fn quote_block(
                         .truncate(),
                 )
                 .child(
-                    ty::body_medium(soft_wrap_long_tokens(&quoted, 22))
+                    ty::chat_body_medium(soft_wrap_long_tokens(&quoted, 22))
                         .w_full()
                         .min_w(px(0.0))
                         .text_color(content),
@@ -2186,7 +2186,7 @@ fn bubble(
                 .items_end()
                 .gap(px(8.0))
                 .child(
-                    ty::body_large("Hidden message · click to show")
+                    ty::chat_body_large("Hidden message · click to show")
                         .italic()
                         .text_color(meta),
                 )
@@ -2409,7 +2409,7 @@ fn bubble(
                 .child(div().w_full().flex().justify_end().pt(px(2.0)).child(footer));
         } else {
             inner = inner.child(text_with_footer(
-                ty::body_large("Message recalled")
+                ty::chat_body_large("Message recalled")
                     .italic()
                     .text_color(meta)
                     .into_any_element(),
@@ -2452,7 +2452,7 @@ fn bubble(
                             .child(svg_icon(ICON_TRANSLATE, 12.0, meta))
                             .child(ty::label_small("Translated").text_color(meta)),
                     )
-                    .child(ty::body_medium(translated.clone()).text_color(content)),
+                    .child(ty::chat_body_medium(translated.clone()).text_color(content)),
             );
         }
 

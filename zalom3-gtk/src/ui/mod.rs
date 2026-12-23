@@ -33,8 +33,8 @@ use gpui_kit::{
     div, px, size, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, Context,
     Entity, ExternalPaths, Global, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment,
     ListState, ModifiersChangedEvent, MouseMoveEvent, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, TitlebarOptions, Window, WindowAppearance, WindowBounds,
-    WindowOptions,
+    Styled as _, Subscription, TitlebarOptions, Window, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
 
 use crate::backend::relay::RelayStatusDto;
@@ -528,6 +528,8 @@ pub enum Message {
     SetDynamicColor(bool),
     SetThemeMode(ThemeMode),
     SetTintedBackground(bool),
+    SetChatFontScale(f32),
+    SetWindowOpacity(f32),
     SetReducedMotion(bool),
     SetSoftwareRendering(bool),
     SetNotificationsEnabled(bool),
@@ -1408,7 +1410,8 @@ impl ZaloApp {
                     self.system_accent_hex.as_deref(),
                     Some(acc),
                 )
-                .apply_system_gtk(&self.system_gtk, &self.settings.appearance, Some(acc)),
+                .apply_system_gtk(&self.system_gtk, &self.settings.appearance, Some(acc))
+                .with_window_opacity(self.settings.appearance.window_opacity),
             None => *base,
         }
     }
@@ -1482,6 +1485,9 @@ pub fn open_main_window(app: Entity<ZaloApp>, cx: &mut App) {
             title: Some("Zalỏ".into()),
             ..Default::default()
         }),
+        // Allows background-only translucency when `appearance.window_opacity < 1.0` (stays
+        // fully opaque at 1.0 or when no compositor is running).
+        window_background: WindowBackgroundAppearance::Transparent,
         // Matches packaging/linux/zalom3ui.desktop so GNOME/KDE pair the window with its launcher.
         app_id: Some(if cfg!(target_os = "linux") { "zalom3ui" } else { "com.zalom3ui.windows" }.into()),
         ..Default::default()
@@ -1573,6 +1579,7 @@ impl Render for ZaloApp {
             cx.set_text_rendering_mode(mode);
         }
         self.window_height = f32::from(viewport.height);
+        typography::set_chat_font_scale(self.settings.appearance.chat_font_scale);
         self.system_dark = self.system_gtk.prefer_dark.unwrap_or_else(|| {
             matches!(
                 window.appearance(),

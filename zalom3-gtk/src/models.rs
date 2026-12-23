@@ -153,6 +153,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_one() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerRef {
@@ -594,6 +598,10 @@ pub struct AppearanceSettings {
     pub accent: ChatAccent,
     #[serde(default)]
     pub tinted_background: bool,
+    #[serde(default = "default_one")]
+    pub chat_font_scale: f32,
+    #[serde(default = "default_one")]
+    pub window_opacity: f32,
 }
 
 impl Default for AppearanceSettings {
@@ -603,6 +611,8 @@ impl Default for AppearanceSettings {
             dynamic_color: true,
             accent: ChatAccent::Blue,
             tinted_background: false,
+            chat_font_scale: 1.0,
+            window_opacity: 1.0,
         }
     }
 }

@@ -157,6 +157,7 @@ impl ZaloApp {
             None,
         )
         .apply_system_gtk(&self.system_gtk, &self.settings.appearance, None)
+        .with_window_opacity(self.settings.appearance.window_opacity)
     }
 
     pub(crate) fn save_settings(&self) {
@@ -4513,6 +4514,18 @@ impl ZaloApp {
             }
             Message::SetTintedBackground(v) => {
                 self.settings.appearance.tinted_background = v;
+                self.save_settings();
+                Task::none()
+            }
+            Message::SetChatFontScale(v) => {
+                let scale = v.clamp(0.75, 1.60);
+                self.settings.appearance.chat_font_scale = scale;
+                crate::ui::typography::set_chat_font_scale(scale);
+                self.save_settings();
+                Task::none()
+            }
+            Message::SetWindowOpacity(v) => {
+                self.settings.appearance.window_opacity = v.clamp(0.40, 1.0);
                 self.save_settings();
                 Task::none()
             }
