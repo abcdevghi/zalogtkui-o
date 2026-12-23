@@ -588,7 +588,7 @@ impl ChatAccent {
 pub struct AppearanceSettings {
     #[serde(default)]
     pub theme_mode: ThemeMode,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub dynamic_color: bool,
     #[serde(default)]
     pub accent: ChatAccent,
@@ -600,7 +600,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme_mode: ThemeMode::System,
-            dynamic_color: false,
+            dynamic_color: true,
             accent: ChatAccent::Blue,
             tinted_background: false,
         }

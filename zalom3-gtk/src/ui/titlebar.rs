@@ -29,11 +29,14 @@ const ICON_MAXIMIZE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 const ICON_RESTORE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M5.5 2.5v2h-2v9h9v-2h2v-9h-9zm1.5 1.5h6v6h-.5v-5.5H7V4zm-2 2h6v6H5V6z"/></svg>"##;
 const ICON_CLOSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M4.22 3.16 8 6.94l3.78-3.78 1.06 1.06L9.06 8l3.78 3.78-1.06 1.06L8 9.06l-3.78 3.78-1.06-1.06L6.94 8 3.16 4.22z"/></svg>"##;
 
+use crate::backend::gtk_settings::{parse_decoration_layout, HeaderButton};
+
 /// Wraps `content` with a Libadwaita-style client-side header bar when the compositor asks the
 /// app to draw its own decorations; otherwise returns `content` unchanged.
 pub fn wrap(
     content: AnyElement,
     title: &str,
+    decoration_layout: Option<&str>,
     p: &GtkPalette,
     window: &Window,
     cx: &mut Context<ZaloApp>,
@@ -43,20 +46,78 @@ pub fn wrap(
     };
     let maximized = window.is_maximized();
     let controls = window.window_controls();
+    let (left_layout, right_layout) = parse_decoration_layout(decoration_layout);
 
-    let drag_area = div()
+    let build_button = |kind: HeaderButton, side: &'static str, cx: &mut Context<ZaloApp>| -> Option<AnyElement> {
+        match kind {
+            HeaderButton::Minimize if controls.minimize => Some(
+                control_button(
+                    if side == "l" { "csd-min-l" } else { "csd-min-r" },
+                    ICON_MINIMIZE,
+                    false,
+                    p,
+                    |_, window, _| window.minimize_window(),
+                )
+                .into_any_element(),
+            ),
+            HeaderButton::Maximize if controls.maximize => {
+                let icon = if maximized { ICON_RESTORE } else { ICON_MAXIMIZE };
+                Some(
+                    control_button(
+                        if side == "l" { "csd-max-l" } else { "csd-max-r" },
+                        icon,
+                        false,
+                        p,
+                        |_, window, _| window.zoom_window(),
+                    )
+                    .into_any_element(),
+                )
+            }
+            HeaderButton::Close => {
+                let close_target = cx.weak_entity();
+                Some(
+                    control_button(
+                        if side == "l" { "csd-close-l" } else { "csd-close-r" },
+                        ICON_CLOSE,
+                        true,
+                        p,
+                        move |_, _, cx| {
+                            let _ = close_target.update(cx, |app, cx| {
+                                app.dispatch(Message::WindowCloseRequested, cx)
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                )
+            }
+            _ => None,
+        }
+    };
+
+    let mut left_buttons = div().flex().items_center().gap(px(6.0));
+    for kind in left_layout {
+        if let Some(btn) = build_button(kind, "l", cx) {
+            left_buttons = left_buttons.child(btn);
+        }
+    }
+    let mut right_buttons = div().flex().items_center().justify_end().gap(px(6.0));
+    for kind in right_layout {
+        if let Some(btn) = build_button(kind, "r", cx) {
+            right_buttons = right_buttons.child(btn);
+        }
+    }
+
+    let bar = div()
         .id("csd-drag")
-        .flex_1()
-        .h_full()
+        .flex_none()
+        .h(px(TITLEBAR_HEIGHT))
+        .w_full()
+        .px(px(10.0))
         .flex()
         .items_center()
-        .justify_center()
-        .pl(px(72.0))
-        .child(
-            ty::title_small(title.to_string())
-                .text_color(p.on_surface)
-                .whitespace_nowrap(),
-        )
+        .bg(p.surface_container)
+        .border_b_1()
+        .border_color(p.outline_variant)
         .on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, window, _| {
             if ev.click_count >= 2 {
                 window.zoom_window();
@@ -66,36 +127,15 @@ pub fn wrap(
         })
         .on_mouse_down(MouseButton::Right, |ev: &MouseDownEvent, window, _| {
             window.show_window_menu(ev.position);
-        });
-
-    let mut buttons = div().flex().items_center().gap(px(6.0)).pr(px(10.0));
-    if controls.minimize {
-        buttons = buttons.child(control_button("csd-min", ICON_MINIMIZE, false, p, |_, window, _| {
-            window.minimize_window();
-        }));
-    }
-    if controls.maximize {
-        let icon = if maximized { ICON_RESTORE } else { ICON_MAXIMIZE };
-        buttons = buttons.child(control_button("csd-max", icon, false, p, |_, window, _| {
-            window.zoom_window();
-        }));
-    }
-    let close_target = cx.weak_entity();
-    buttons = buttons.child(control_button("csd-close", ICON_CLOSE, true, p, move |_, _, cx| {
-        let _ = close_target.update(cx, |app, cx| app.dispatch(Message::WindowCloseRequested, cx));
-    }));
-
-    let bar = div()
-        .flex_none()
-        .h(px(TITLEBAR_HEIGHT))
-        .w_full()
-        .flex()
-        .items_center()
-        .bg(p.surface_container)
-        .border_b_1()
-        .border_color(p.outline_variant)
-        .child(drag_area)
-        .child(buttons);
+        })
+        .child(div().flex_1().min_w_0().flex().items_center().child(left_buttons))
+        .child(
+            ty::title_small(title.to_string())
+                .flex_none()
+                .text_color(p.on_surface)
+                .whitespace_nowrap(),
+        )
+        .child(div().flex_1().min_w_0().flex().items_center().justify_end().child(right_buttons));
 
     let mut root = div()
         .size_full()

@@ -1277,10 +1277,10 @@ fn hit_row(
             ..Default::default()
         };
         div()
-            .font_family(ty::UI_FONT)
-            .text_size(px(14.0))
+            .font_family(ty::ui_font())
+            .text_size(ty::text_px(14.0))
             .font_weight(ty::REGULAR)
-            .line_height(px(20.0))
+            .line_height(ty::text_px(20.0))
             .truncate()
             .text_color(p.on_surface_variant)
             .child(StyledText::new(shown).with_highlights(ranges.into_iter().map(|r| (r, style))))

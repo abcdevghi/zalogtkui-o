@@ -13,6 +13,7 @@ pub mod daemon_client;
 pub mod daemon_ipc;
 pub mod events;
 pub mod export;
+pub mod gtk_settings;
 pub mod media_cache;
 pub mod relay;
 pub mod scheduler;
@@ -304,6 +305,11 @@ impl DesktopBackend {
     /// Reads the OS accent color (`#RRGGBB`): Windows DWM, or the XDG portal / GNOME on Linux.
     pub fn system_accent_hex(&self) -> Option<String> {
         core_manager::CoreManager::get_system_accent()
+    }
+
+    /// Reads full system GTK settings (theme name, dark preference, font, animations, CSS palette).
+    pub fn system_gtk_settings(&self) -> gtk_settings::SystemGtkSettings {
+        gtk_settings::load_system_gtk_settings()
     }
 
     fn remote_url(server: &ServerSettings, path_and_query: &str) -> Result<String, String> {

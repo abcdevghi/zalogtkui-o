@@ -156,6 +156,7 @@ impl ZaloApp {
             self.system_accent_hex.as_deref(),
             None,
         )
+        .apply_system_gtk(&self.system_gtk, &self.settings.appearance, None)
     }
 
     pub(crate) fn save_settings(&self) {
@@ -1333,6 +1334,15 @@ impl ZaloApp {
                         {
                             return Task::done(Message::PasteClipboardImage);
                         }
+                        "," if self.status.is_logged_in() && !self.app_locked => {
+                            return Task::done(Message::OpenSettings(!self.settings_open));
+                        }
+                        "w" => {
+                            return Task::done(Message::WindowCloseRequested);
+                        }
+                        "q" => {
+                            return self.quit_app();
+                        }
                         _ => {}
                     }
                 }
@@ -1638,7 +1648,12 @@ impl ZaloApp {
             }
             Message::ToggleAppLock(en) => {
                 if en && self.settings.app_lock_pin_hash.is_empty() && !self.settings.app_lock_windows_hello {
-                    self.show_toast("Set a PIN below or turn on Windows Hello before enabling App Lock.");
+                    let msg = if cfg!(windows) {
+                        "Set a PIN below or turn on Windows Hello before enabling App Lock."
+                    } else {
+                        "Set a PIN below before enabling App Lock."
+                    };
+                    self.show_toast(msg);
                 } else {
                     self.settings.app_lock_enabled = en;
                     self.save_settings();
@@ -5390,7 +5405,35 @@ impl ZaloApp {
             }
             Message::SystemAccentLoaded(hex) => {
                 self.system_accent_hex = hex;
+                self.last_theme_palette = None;
                 Task::none()
+            }
+            Message::SystemGtkLoaded(gtk) => {
+                crate::ui::typography::set_system_font(
+                    gtk.font_family.as_deref(),
+                    gtk.font_size_px,
+                );
+                if let Some(dark) = gtk.prefer_dark {
+                    self.system_dark = dark;
+                }
+                if gtk.accent_color.is_some() {
+                    self.system_accent_hex = gtk.accent_color.clone();
+                }
+                self.system_gtk = gtk;
+                self.last_theme_palette = None;
+                Task::none()
+            }
+            Message::ReloadSystemGtk => {
+                let b = self.backend.clone();
+                self.show_toast("Reloaded system GTK settings.");
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || b.system_gtk_settings())
+                            .await
+                            .unwrap_or_default()
+                    },
+                    Message::SystemGtkLoaded,
+                )
             }
             Message::AudioDevicesLoaded { inputs, outputs } => {
                 self.input_devices = inputs;

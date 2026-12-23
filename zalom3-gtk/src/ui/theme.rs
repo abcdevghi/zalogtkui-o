@@ -627,6 +627,149 @@ impl GtkPalette {
         }
     }
 
+    /// Applies live system GTK CSS colors (`window_bg_color`, `view_bg_color`, `headerbar_bg_color`,
+    /// `card_bg_color`, `popover_bg_color`, `borders`, `error_bg_color`, and `accent_bg_color` /
+    /// `accent_fg_color` when `dynamic_color` is enabled).
+    ///
+    /// Surface overrides apply automatically when `ThemeMode::System` is active, or when the
+    /// user's explicit Light/Dark mode matches the GTK theme's polarity.
+    pub fn apply_system_gtk(
+        mut self,
+        gtk: &crate::backend::gtk_settings::SystemGtkSettings,
+        appearance: &AppearanceSettings,
+        chat_accent_override: Option<ChatAccent>,
+    ) -> Self {
+        let polarity_matches = appearance.theme_mode == ThemeMode::System
+            || gtk.prefer_dark.is_none()
+            || gtk.prefer_dark == Some(self.dark);
+
+        if polarity_matches {
+            if let Some(bg) = gtk.window_bg_color.as_deref().and_then(parse_hex_color) {
+                self.background = bg;
+                self.surface = bg;
+            }
+            if let Some(fg) = gtk.window_fg_color.as_deref().and_then(parse_hex_color) {
+                self.on_surface = fg;
+            }
+            let view_bg = gtk
+                .view_bg_color
+                .as_deref()
+                .and_then(parse_hex_color)
+                .unwrap_or(self.surface_container_lowest);
+            self.surface_container_lowest = view_bg;
+
+            let header_bg = gtk
+                .headerbar_bg_color
+                .as_deref()
+                .and_then(parse_hex_color)
+                .unwrap_or_else(|| lerp_color(self.surface, self.on_surface, if self.dark { 0.05 } else { 0.035 }));
+            self.surface_container = header_bg;
+
+            let card_bg = gtk
+                .card_bg_color
+                .as_deref()
+                .and_then(parse_hex_color)
+                .unwrap_or(view_bg);
+            self.surface_container_low = card_bg;
+
+            let popover_bg = gtk
+                .popover_bg_color
+                .as_deref()
+                .and_then(parse_hex_color)
+                .unwrap_or_else(|| lerp_color(card_bg, self.on_surface, if self.dark { 0.04 } else { 0.02 }));
+            self.surface_container_high = popover_bg;
+            self.surface_container_highest = lerp_color(
+                popover_bg,
+                self.on_surface,
+                if self.dark { 0.09 } else { 0.06 },
+            );
+
+            if let Some(border) = gtk.border_color.as_deref().and_then(parse_hex_color) {
+                self.outline_variant = border;
+                self.outline = lerp_color(border, self.on_surface, 0.25);
+            } else if gtk.has_surface_colors() {
+                self.outline_variant = lerp_color(self.surface, self.on_surface, 0.14);
+                self.outline = lerp_color(self.surface, self.on_surface, 0.30);
+            }
+
+            if gtk.has_surface_colors() {
+                self.on_surface_variant = lerp_color(self.surface, self.on_surface, 0.68);
+                let incoming_fg = gtk
+                    .view_fg_color
+                    .as_deref()
+                    .and_then(parse_hex_color)
+                    .unwrap_or(self.on_surface);
+                self.chat.incoming = lerp_color(view_bg, incoming_fg, if self.dark { 0.12 } else { 0.08 });
+                self.chat.on_incoming = incoming_fg;
+                self.chat.chat_bg = if appearance.tinted_background {
+                    lerp_color(view_bg, self.primary, if self.dark { 0.12 } else { 0.08 })
+                } else {
+                    view_bg
+                };
+            }
+
+            if let Some(err) = gtk.error_bg_color.as_deref().and_then(parse_hex_color) {
+                self.error = err;
+                self.error_container = lerp_color(self.surface, err, if self.dark { 0.24 } else { 0.14 });
+                self.on_error_container = lerp_color(err, self.on_surface, 0.35);
+            }
+        }
+
+        if appearance.dynamic_color && chat_accent_override.is_none() {
+            if let Some(acc) = gtk.accent_color.as_deref().and_then(parse_hex_color) {
+                let spec = dynamic_accent_spec(acc);
+                if self.dark {
+                    self.primary = spec.dark_primary;
+                    self.on_primary = gtk
+                        .accent_fg_color
+                        .as_deref()
+                        .and_then(parse_hex_color)
+                        .unwrap_or(spec.dark_on_primary);
+                    self.primary_container = spec.dark_primary_container;
+                    self.on_primary_container = spec.dark_on_primary_container;
+                    self.secondary = spec.dark_secondary;
+                    self.on_secondary = spec.dark_on_secondary;
+                    self.secondary_container = spec.dark_secondary_container;
+                    self.on_secondary_container = spec.dark_on_secondary_container;
+                    self.chat.outgoing = spec.dark_outgoing;
+                    self.chat.on_outgoing = gtk
+                        .accent_fg_color
+                        .as_deref()
+                        .and_then(parse_hex_color)
+                        .unwrap_or(spec.dark_on_outgoing);
+                } else {
+                    self.primary = spec.light_primary;
+                    self.on_primary = gtk
+                        .accent_fg_color
+                        .as_deref()
+                        .and_then(parse_hex_color)
+                        .unwrap_or(spec.light_on_primary);
+                    self.primary_container = spec.light_primary_container;
+                    self.on_primary_container = spec.light_on_primary_container;
+                    self.secondary = spec.light_secondary;
+                    self.on_secondary = spec.light_on_secondary;
+                    self.secondary_container = spec.light_secondary_container;
+                    self.on_secondary_container = spec.light_on_secondary_container;
+                    self.chat.outgoing = spec.light_outgoing;
+                    self.chat.on_outgoing = gtk
+                        .accent_fg_color
+                        .as_deref()
+                        .and_then(parse_hex_color)
+                        .unwrap_or(spec.light_on_outgoing);
+                }
+                if appearance.tinted_background {
+                    let base = if self.dark {
+                        self.surface_container_lowest
+                    } else {
+                        self.background
+                    };
+                    self.chat.chat_bg = lerp_color(base, self.primary, if self.dark { 0.12 } else { 0.08 });
+                }
+            }
+        }
+        self
+    }
+
     /// Returns a copy of this palette with per-chat accent override applied for the chat pane.
     pub fn with_chat_accent(
         &self,

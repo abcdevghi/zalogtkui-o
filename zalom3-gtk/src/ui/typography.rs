@@ -4,6 +4,7 @@
 //! Every helper returns a GPUI `Div` that holds the text, so callers keep styling it:
 //! `ty::body_large(name).text_color(p.on_surface).truncate()`.
 
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use gpui_kit::{div, px, Div, Font, FontFallbacks, FontWeight, ParentElement, SharedString, Styled};
@@ -27,15 +28,45 @@ pub fn font_fallbacks() -> Option<FontFallbacks> {
     FONT_FALLBACKS.get_or_init(detect_font_fallbacks).clone()
 }
 
-/// Root `Font` descriptor using the native GTK UI font chain.
+thread_local! {
+    static SYSTEM_FONT_FAMILY: RefCell<Option<SharedString>> = const { RefCell::new(None) };
+    static SYSTEM_FONT_SIZE_PX: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Applies the user's system GTK font family and base pixel size (at 96 DPI).
+pub fn set_system_font(family: Option<&str>, size_px: Option<f32>) {
+    SYSTEM_FONT_FAMILY.with(|cell| {
+        *cell.borrow_mut() = family
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| SharedString::from(s.to_string()));
+    });
+    SYSTEM_FONT_SIZE_PX.with(|cell| {
+        cell.set(size_px.map(|s| s.clamp(10.0, 22.0)));
+    });
+}
+
+/// Active UI font family: system GTK font when detected, else `Cantarell`.
+pub fn ui_font() -> SharedString {
+    SYSTEM_FONT_FAMILY
+        .with(|cell| cell.borrow().clone())
+        .unwrap_or_else(|| UI_FONT.into())
+}
+
+/// Active base UI font size in logical pixels (defaults to `14.0`).
+pub fn base_font_size() -> f32 {
+    SYSTEM_FONT_SIZE_PX.with(|cell| cell.get()).unwrap_or(14.0)
+}
+
+/// Root `Font` descriptor using the active system GTK UI font chain.
 pub fn root_font() -> Font {
     styled_font(REGULAR)
 }
 
-/// `Font` descriptor for the native GTK UI font at `weight`.
+/// `Font` descriptor for the active system GTK UI font at `weight`.
 pub fn styled_font(weight: FontWeight) -> Font {
     Font {
-        family: UI_FONT.into(),
+        family: ui_font(),
         weight,
         fallbacks: font_fallbacks(),
         ..Font::default()
@@ -264,11 +295,13 @@ fn snap_size(size: f32, scale: f32) -> f32 {
 }
 
 pub fn text_px(size: f32) -> gpui_kit::Pixels {
+    let font_scale = (base_font_size() / 14.0).clamp(0.8, 1.45);
+    let scaled = size * font_scale;
     #[cfg(target_os = "linux")]
     let scale = DISPLAY_SCALE.get();
     #[cfg(not(target_os = "linux"))]
     let scale = 1.0;
-    px(snap_size(size, scale))
+    px(snap_size(scaled, scale))
 }
 
 /// A text container using the Libadwaita type scale with logical pixel size and line height.

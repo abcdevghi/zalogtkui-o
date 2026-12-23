@@ -160,8 +160,8 @@ pub fn render_badged_tray_rgba(base_rgba: &[u8], width: u32, height: u32, unread
     let half_h = (by1 - by0) * 0.5;
     let radius = half_h;
 
-    // Material Red fill (#E53935) + crisp dark rim (#16161A) for contrast on both light/dark taskbars.
-    let fill = [229.0f32, 57.0, 53.0];
+    // Libadwaita Red fill (#E01B24) + crisp dark rim (#16161A) for contrast on light/dark panels.
+    let fill = [224.0f32, 27.0, 36.0];
     let border = [22.0f32, 22.0, 26.0];
     let border_w = 1.15f32;
 

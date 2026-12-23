@@ -43,10 +43,10 @@ mod os_text {
 }
 #[cfg(not(windows))]
 mod os_text {
-    pub const SYSTEM_ACCENT_SHORT: &str = "System accent";
-    pub const SYSTEM_ACCENT_TITLE: &str = "System Accent Color";
-    pub const SYSTEM_ACCENT_USE: &str = "Use your desktop's accent color";
-    pub const SYSTEM_ACCENT_MATCH: &str = "Match your desktop's accent color (when it provides one)";
+    pub const SYSTEM_ACCENT_SHORT: &str = "GTK accent";
+    pub const SYSTEM_ACCENT_TITLE: &str = "Follow system GTK accent";
+    pub const SYSTEM_ACCENT_USE: &str = "Use your system GTK accent color";
+    pub const SYSTEM_ACCENT_MATCH: &str = "Match your system GTK theme accent (when available)";
     pub const NOTIFICATIONS_SUB: &str =
         "Show native desktop notifications for incoming messages & calls";
     pub const AUTOSTART_TITLE: &str = "Start at login";
@@ -417,7 +417,7 @@ fn view_top_page(app: &ZaloApp, p: &GtkPalette, cx: &mut Context<ZaloApp>) -> An
             SettingsPage::Chats,
         ),
         nav("extras", ICON_EXTRAS, "Extras", "Optional features, all off at first", SettingsPage::Extras),
-        nav("connection", ICON_CLOUD, "Connection", "This PC, remote server, relay to Android", SettingsPage::Connection),
+        nav("connection", ICON_CLOUD, "Connection", "This device, remote server, relay to Android", SettingsPage::Connection),
         nav("account", ICON_PEOPLE, "Account", "Sync, restart, log out", SettingsPage::Account),
     ];
     out.push(group(categories, app, p, cx));
@@ -470,15 +470,19 @@ fn view_appearance_page(
         .into_any_element()
     };
 
-    let badge = ty::label_medium("GTK / Libadwaita").text_color(p.primary);
+    let badge_label = match app.system_gtk.summary_label() {
+        Some(summary) => format!("GTK · {summary}"),
+        None => "GTK / Libadwaita".to_string(),
+    };
+    let badge = ty::label_medium(badge_label).text_color(p.primary);
     let bubble = || div().px(px(12.0)).py(px(8.0)).rounded(px(12.0)).max_w_full();
     let in_bubble = fade(
-        bubble().child(ty::body_medium("Hey! Loving the native GTK theme ✨").text_color(p.chat.on_incoming)),
+        bubble().child(ty::body_medium("Following your system GTK theme ✨").text_color(p.chat.on_incoming)),
         1,
         "preview-in",
     );
     let out_bubble = fade(
-        bubble().child(ty::body_medium("Built for Linux, instant startup!").text_color(p.chat.on_outgoing)),
+        bubble().child(ty::body_medium("Ctrl+K search · Ctrl+, settings · Ctrl+Q quit").text_color(p.chat.on_outgoing)),
         2,
         "preview-out",
     );
@@ -605,11 +609,50 @@ fn view_appearance_page(
         ),
     ];
 
+    let gtk_detail = {
+        let mut parts = Vec::new();
+        if let Some(t) = &app.system_gtk.theme_name {
+            parts.push(format!("Theme: {t}"));
+        }
+        if let Some(f) = &app.system_gtk.font_label {
+            parts.push(format!("Font: {f}"));
+        }
+        if let Some(src) = &app.system_gtk.source {
+            parts.push(src.clone());
+        }
+        if parts.is_empty() {
+            "No custom GTK config detected — using Adwaita defaults".to_string()
+        } else {
+            parts.join(" · ")
+        }
+    };
+    let gtk_items = vec![Item::Body(
+        row()
+            .w_full()
+            .px(px(16.0))
+            .py(px(12.0))
+            .gap(px(12.0))
+            .child(label("System GTK settings", gtk_detail, p))
+            .child(small_button(
+                "settings-reload-gtk",
+                Some(ICON_SYNC),
+                "Reload",
+                ButtonKind::Tonal,
+                p,
+                app,
+                Message::ReloadSystemGtk,
+                cx,
+            ))
+            .into_any_element(),
+    )];
+
     col()
         .w_full()
         .gap(px(12.0))
         .child(preview)
         .child(group(items, app, p, cx))
+        .child(header("Linux desktop", p))
+        .child(group(gtk_items, app, p, cx))
         .into_any_element()
 }
 
@@ -1179,7 +1222,7 @@ fn view_connection_page(
     let mode = connected_button_group(
         "settings-core-mode",
         vec![
-            ("This PC".into(), srv.on_device, Message::SetServerOnDevice(true)),
+            ("This device".into(), srv.on_device, Message::SetServerOnDevice(true)),
             ("Remote server".into(), !srv.on_device, Message::SetServerOnDevice(false)),
         ],
         p,

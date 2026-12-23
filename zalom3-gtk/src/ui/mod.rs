@@ -643,6 +643,8 @@ pub enum Message {
     CoreRestarted(Result<bool, String>),
     ResyncAfterLag,
     SystemAccentLoaded(Option<String>),
+    SystemGtkLoaded(crate::backend::gtk_settings::SystemGtkSettings),
+    ReloadSystemGtk,
     AudioDevicesLoaded {
         inputs: Vec<String>,
         outputs: Vec<String>,
@@ -688,6 +690,7 @@ pub struct ZaloApp {
     pub core_error: Option<String>,
     pub system_dark: bool,
     pub system_accent_hex: Option<String>,
+    pub system_gtk: crate::backend::gtk_settings::SystemGtkSettings,
     pub window_width: f32,
     pub window_height: f32,
     /// The open window, or `None` while closed to the tray.
@@ -994,6 +997,7 @@ impl ZaloApp {
             core_error: None,
             system_dark: false,
             system_accent_hex,
+            system_gtk: Default::default(),
             window_width: 1180.0,
             window_height: 760.0,
             window: None,
@@ -1219,15 +1223,14 @@ impl ZaloApp {
             }
         }));
 
-        let accent_backend = self.backend.clone();
+        let gtk_backend = self.backend.clone();
         let accent_task = Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || accent_backend.system_accent_hex())
+                tokio::task::spawn_blocking(move || gtk_backend.system_gtk_settings())
                     .await
-                    .ok()
-                    .flatten()
+                    .unwrap_or_default()
             },
-            Message::SystemAccentLoaded,
+            Message::SystemGtkLoaded,
         );
         let audio_backend = self.backend.clone();
         let audio_devices_task = Task::perform(
@@ -1360,10 +1363,11 @@ impl ZaloApp {
         }
     }
 
-    /// The current motion scheme (Settings -> Appearance: Reduced motion).
+    /// The current motion scheme (Settings -> Appearance: Reduced motion or GTK `gtk-enable-animations=0`).
     pub fn motion(&self) -> Motion {
         Motion {
-            reduced: self.settings.reduced_motion,
+            reduced: self.settings.reduced_motion
+                || self.system_gtk.enable_animations == Some(false),
         }
     }
 
@@ -1397,26 +1401,28 @@ impl ZaloApp {
     /// The palette for the open chat, with its per-chat accent applied.
     pub fn chat_palette(&self, base: &GtkPalette, thread_key: &str) -> GtkPalette {
         match self.settings.chat_accents.get(thread_key).copied() {
-            Some(acc) => base.with_chat_accent(
-                &self.settings.appearance,
-                self.system_dark,
-                self.system_accent_hex.as_deref(),
-                Some(acc),
-            ),
+            Some(acc) => base
+                .with_chat_accent(
+                    &self.settings.appearance,
+                    self.system_dark,
+                    self.system_accent_hex.as_deref(),
+                    Some(acc),
+                )
+                .apply_system_gtk(&self.system_gtk, &self.settings.appearance, Some(acc)),
             None => *base,
         }
     }
 
     /// Points gpui-component's theme (used inside text fields, scrollbars, popovers) at the
-    /// GTK4 / Libadwaita palette and system UI font.
+    /// live system GTK palette and font.
     fn sync_component_theme(&mut self, p: &GtkPalette, cx: &mut App) {
         if self.last_theme_palette.as_ref() == Some(p) {
             return;
         }
         self.last_theme_palette = Some(*p);
         let theme = gpui_kit::component::Theme::global_mut(cx);
-        theme.font_family = typography::UI_FONT.into();
-        theme.font_size = px(14.0);
+        theme.font_family = typography::ui_font();
+        theme.font_size = px(typography::base_font_size());
         theme.focus_ring = false;
         theme.shadow = false;
         let c = &mut theme.colors;
@@ -1567,10 +1573,12 @@ impl Render for ZaloApp {
             cx.set_text_rendering_mode(mode);
         }
         self.window_height = f32::from(viewport.height);
-        self.system_dark = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
+        self.system_dark = self.system_gtk.prefer_dark.unwrap_or_else(|| {
+            matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            )
+        });
         self.inputs.apply_focus_requests(window, cx);
 
         // ---- Pictures: stay within the memory budget, free the GPU textures of dropped pictures,
@@ -1643,7 +1651,14 @@ impl Render for ZaloApp {
         };
         // Linux compositors without server-side decorations (GNOME): draw our own title bar.
         let window_title = self.last_title.clone();
-        let content = titlebar::wrap(content, &window_title, &p, window, cx);
+        let content = titlebar::wrap(
+            content,
+            &window_title,
+            self.system_gtk.decoration_layout.as_deref(),
+            &p,
+            window,
+            cx,
+        );
 
         div()
             .id("zalo-root")
